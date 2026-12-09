@@ -385,6 +385,43 @@ test('WebM dual-track stream falls back to saving separate video and audio files
   assert.equal(env.downloadedBlobs[1].filename, 'WebM Clip_audio.webm');
 });
 
+
+test('default settings (autoSave=false) do NOT blindly auto-download until user triggers SAVE_SESSION', async () => {
+  const env = createBrowserEnv({ title: 'Manual Trigger Only' });
+  env.sendBridgeMessage('SETTINGS_UPDATE', { minSizeBytes: 100 });
+
+  const ms = new env.window.MediaSource();
+  const blobUrl = env.window.URL.createObjectURL(ms);
+  const video = new env.window.HTMLMediaElement();
+  video.src = blobUrl;
+  video.currentSrc = blobUrl;
+  video.duration = 6;
+  env.videos.push(video);
+
+  const vBuf = ms.addSourceBuffer('video/mp4; codecs="avc1.64001f"');
+  vBuf.appendBuffer(makeInitSegment(1, 90000));
+  vBuf.appendBuffer(makeFragment(1, 0, 300));
+
+  video.setBuffered([[0, 6]]);
+  video.dispatchEvent('progress');
+  video.dispatchEvent('ended');
+  await new Promise((r) => setTimeout(r, 30));
+
+  // Must NOT blindly download!
+  assert.equal(env.downloadedBlobs.length, 0);
+
+  env.sendBridgeMessage('REQUEST_STATE');
+  const sessions = env.getLatestSessions();
+  assert.equal(sessions.length, 1);
+  assert.equal(sessions[0].saved, false);
+
+  // User clicks download -> saves cleanly
+  env.sendBridgeMessage('SAVE_SESSION', { sessionId: sessions[0].id });
+  await new Promise((r) => setTimeout(r, 30));
+  assert.equal(env.downloadedBlobs.length, 1);
+  assert.equal(env.downloadedBlobs[0].filename, 'Manual Trigger Only.mp4');
+});
+
 test('Direct <video src> reuses cache via force-cache fetch and falls back to DOWNLOAD_URL on CORS error', async () => {
   // Case 1: force-cache succeeds
   let fetchOpts = null;
@@ -405,6 +442,7 @@ test('Direct <video src> reuses cache via force-cache fetch and falls back to DO
   v1.duration = 8;
   env1.videos.push(v1);
 
+  env1.sendBridgeMessage('SETTINGS_UPDATE', { autoSave: true });
   env1.sendBridgeMessage('REQUEST_STATE');
   v1.setBuffered([[0, 8]]);
   v1.dispatchEvent('ended');
@@ -427,6 +465,7 @@ test('Direct <video src> reuses cache via force-cache fetch and falls back to DO
   v2.duration = 8;
   env2.videos.push(v2);
 
+  env2.sendBridgeMessage('SETTINGS_UPDATE', { autoSave: true });
   env2.sendBridgeMessage('REQUEST_STATE');
   v2.setBuffered([[0, 8]]);
   v2.dispatchEvent('ended');

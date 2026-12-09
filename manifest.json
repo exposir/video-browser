@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "Video Browser",
-  "version": "0.1.0",
-  "description": "自动捕获浏览器正在播放的非 DRM 视频流（单源零重复请求），缓存完成或观看结束后保存到本地。",
+  "version": "0.2.0",
+  "description": "单源零重复请求捕获浏览器正在播放的非 DRM 视频流，提供悬浮交互面板由用户按需保存到本地。",
   "permissions": [
     "downloads",
     "storage",
@@ -39,6 +39,7 @@
     {
       "matches": ["<all_urls>"],
       "js": [
+        "src/content/floating-panel.js",
         "src/content/bridge.js"
       ],
       "run_at": "document_start",

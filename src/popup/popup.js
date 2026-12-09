@@ -1,10 +1,12 @@
 'use strict';
 
 const DEFAULT_SETTINGS = {
-  autoSave: true,
+  autoSave: false,
   autoMuxFmp4: true,
+  showFloatingPanel: true,
 };
 
+const floatingPanelToggle = document.getElementById('floatingPanelToggle');
 const autoSaveToggle = document.getElementById('autoSaveToggle');
 const autoMuxToggle = document.getElementById('autoMuxToggle');
 const clearBtn = document.getElementById('clearBtn');
@@ -147,10 +149,15 @@ function renderSessions(sessions) {
 
 function loadSettings() {
   chrome.storage.local.get(DEFAULT_SETTINGS, (items) => {
+    floatingPanelToggle.checked = Boolean(items.showFloatingPanel);
     autoSaveToggle.checked = Boolean(items.autoSave);
     autoMuxToggle.checked = Boolean(items.autoMuxFmp4);
   });
 }
+
+floatingPanelToggle.addEventListener('change', () => {
+  chrome.storage.local.set({ showFloatingPanel: floatingPanelToggle.checked });
+});
 
 autoSaveToggle.addEventListener('change', () => {
   chrome.storage.local.set({ autoSave: autoSaveToggle.checked });

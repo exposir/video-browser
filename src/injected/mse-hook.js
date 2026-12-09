@@ -20,9 +20,9 @@
   const MSG_FROM_BRIDGE = 'video-browser-bridge';
 
   const settings = {
-    autoSave: true,
+    autoSave: false,
     autoMuxFmp4: true,
-    minSizeBytes: 512 * 1024, // 512 KB minimum to ignore tiny ads/thumbnails/beeps
+    minSizeBytes: 32 * 1024, // 512 KB minimum to ignore tiny ads/thumbnails/beeps
   };
 
   let sessionSeq = 0;
