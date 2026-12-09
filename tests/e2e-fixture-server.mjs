@@ -141,9 +141,21 @@ export function startFixtureServer() {
 </body>
 </html>`;
 
+  const iframeHostHtml = `<!DOCTYPE html>
+<html lang="en">
+<head><meta charset="UTF-8"><title>VB_E2E_IFRAME_HOST</title></head>
+<body>
+  <h1>Top Frame Hosting Embedded MSE Video Iframe</h1>
+  <iframe id="embed" src="/mse.html" width="400" height="320"></iframe>
+</body>
+</html>`;
+
   const server = http.createServer((req, res) => {
     const urlPath = (req.url || '/').split('?')[0];
-    if (urlPath === '/mse.html') {
+    if (urlPath === '/iframe-host.html') {
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      res.end(iframeHostHtml);
+    } else if (urlPath === '/mse.html') {
       res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
       res.end(mseHtml);
     } else if (urlPath === '/direct.html') {

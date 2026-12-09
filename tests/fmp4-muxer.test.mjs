@@ -241,3 +241,82 @@ test(
     }
   }
 );
+
+test('bytesEqual and parseBoxes handle edge cases (size=0 to EOF, 64-bit largesize, truncated buffer)', () => {
+  const a = new Uint8Array([1, 2, 3]);
+  const b = new Uint8Array([1, 2, 3]);
+  const c = new Uint8Array([1, 2, 4]);
+  assert.equal(fmp4.bytesEqual(a, a), true);
+  assert.equal(fmp4.bytesEqual(a, b), true);
+  assert.equal(fmp4.bytesEqual(a, c), false);
+  assert.equal(fmp4.bytesEqual(a, new Uint8Array([1, 2])), false);
+  assert.equal(fmp4.bytesEqual(a, null), false);
+
+  // size === 0 means box extends to end of buffer
+  const sizeZero = new Uint8Array(12);
+  sizeZero.set([0, 0, 0, 0, 0x66, 0x72, 0x65, 0x65, 1, 2, 3, 4]); // 'free'
+  const b0 = fmp4.parseBoxes(sizeZero);
+  assert.equal(b0.length, 1);
+  assert.equal(b0[0].type, 'free');
+  assert.equal(b0[0].size, 12);
+
+  // 64-bit largesize (size === 1)
+  const large = new Uint8Array(20);
+  const dv = new DataView(large.buffer);
+  dv.setUint32(0, 1, false);
+  large.set([0x6d, 0x64, 0x61, 0x74], 4); // 'mdat'
+  dv.setUint32(8, 0, false);
+  dv.setUint32(12, 20, false);
+  const b1 = fmp4.parseBoxes(large);
+  assert.equal(b1.length, 1);
+  assert.equal(b1[0].type, 'mdat');
+  assert.equal(b1[0].headerSize, 16);
+  assert.equal(b1[0].size, 20);
+
+  // Truncated/corrupt box claiming size 9999 must not throw or loop
+  const corrupt = new Uint8Array([0, 0, 0x27, 0x0f, 0x6d, 0x6f, 0x6f, 0x76, 1, 2]);
+  assert.deepEqual(fmp4.parseBoxes(corrupt), []);
+});
+
+test('muxFmp4Tracks monotonically renumbers mfhd sequence_number (1..N)', () => {
+  function makeFragWithMfhd(trackId, seqNum, decodeTime) {
+    const mfhdP = new Uint8Array(8);
+    new DataView(mfhdP.buffer).setUint32(4, seqNum, false);
+    const mfhd = makeBox('mfhd', mfhdP);
+
+    const tfhdP = new Uint8Array(8);
+    new DataView(tfhdP.buffer).setUint32(4, trackId, false);
+    const tfdtP = new Uint8Array(8);
+    new DataView(tfdtP.buffer).setUint32(4, decodeTime, false);
+    const traf = makeBox('traf', fmp4.concatBytes([makeBox('tfhd', tfhdP), makeBox('tfdt', tfdtP)]));
+    const moof = makeBox('moof', fmp4.concatBytes([mfhd, traf]));
+    const mdat = makeBox('mdat', new Uint8Array([0x01, 0x02]));
+    return fmp4.concatBytes([moof, mdat]);
+  }
+
+  const vTrack = {
+    initBytes: makeInitSegment(1, 90000),
+    timescale: 90000,
+    fragments: [
+      { decodeTime: 0, bytes: makeFragWithMfhd(1, 10, 0) },
+      { decodeTime: 90000, bytes: makeFragWithMfhd(1, 11, 90000) },
+    ],
+  };
+  const aTrack = {
+    initBytes: makeInitSegment(1, 48000),
+    timescale: 48000,
+    fragments: [
+      { decodeTime: 0, bytes: makeFragWithMfhd(1, 1, 0) },
+      { decodeTime: 24000, bytes: makeFragWithMfhd(1, 2, 24000) },
+    ],
+  };
+
+  const parts = fmp4.muxFmp4Tracks(vTrack, aTrack);
+  const seqNums = parts.slice(1).map((bytes) => {
+    const moof = fmp4.parseBoxes(bytes)[0];
+    const children = fmp4.parseBoxes(bytes, moof.start + 8, moof.end);
+    const mfhd = children.find((b) => b.type === 'mfhd');
+    return new DataView(bytes.buffer, bytes.byteOffset + mfhd.start + 12, 4).getUint32(0, false);
+  });
+  assert.deepEqual(seqNums, [1, 2, 3, 4]);
+});

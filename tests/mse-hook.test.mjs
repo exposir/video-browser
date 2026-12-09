@@ -518,3 +518,24 @@ test('ABR quality switch isolates representations by init segment and exports cu
   // Exported size should match the 1080p representation only (not corrupted with 480p)
   assert.ok(env.downloadedBlobs[0].size > 800 && env.downloadedBlobs[0].size < 1300);
 });
+
+test('SPA async document.title update is captured before save and CLEAR_SESSIONS releases all sessions', async () => {
+  const env = createBrowserEnv({ title: 'example.test' });
+  const ms = new env.window.MediaSource();
+  env.window.URL.createObjectURL(ms);
+  const vBuf = ms.addSourceBuffer('video/mp4; codecs="avc1.64001f"');
+  vBuf.appendBuffer(makeInitSegment(1, 90000));
+
+  // SPA updates document.title asynchronously after playback starts
+  env.window.document.title = 'Async Loaded Episode 01';
+  vBuf.appendBuffer(makeFragment(1, 0, 200));
+
+  env.sendBridgeMessage('REQUEST_STATE');
+  let sessions = env.getLatestSessions();
+  assert.equal(sessions.length, 1);
+  assert.equal(sessions[0].title, 'Async Loaded Episode 01');
+
+  env.sendBridgeMessage('CLEAR_SESSIONS');
+  sessions = env.getLatestSessions();
+  assert.equal(sessions.length, 0);
+});

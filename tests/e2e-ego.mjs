@@ -6,9 +6,11 @@
  *  2. Shadow DOM floating pill renders cleanly in the bottom-right corner.
  *  3. Expanding the panel reveals the inline filename input; renaming to
  *     "Custom_E2E_Video" and clicking "保存到本地" saves Custom_E2E_Video.mp4.
- *  4. Direct <video src> quick-save via floating pill saves VB_E2E_DIRECT_SYNTHETIC.mp4.
- *  5. Zero duplicate media requests on server (/video.m4s === 1, /audio.m4s === 1, /direct.mp4 === 1).
- *  6. Both saved MP4 files pass ffprobe (video:h264 + audio:aac) and full ffmpeg decode.
+ *  4. Embedded <iframe> MSE video surfaces in the top-frame floating panel
+ *     and saves cleanly via cross-frame routing (VB_E2E_IFRAME_SAVED.mp4).
+ *  5. Direct <video src> quick-save via floating pill saves VB_E2E_DIRECT_SYNTHETIC.mp4.
+ *  6. Zero duplicate media requests on server (1 per page load).
+ *  7. All saved MP4 files pass ffprobe (video:h264 + audio:aac) and full ffmpeg decode.
  */
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
@@ -38,6 +40,7 @@ const dlDir = path.join(os.homedir(), 'Downloads');
 for (const f of fs.readdirSync(dlDir)) {
   if (
     f.startsWith('Custom_E2E_Video') ||
+    f.startsWith('VB_E2E_IFRAME_SAVED') ||
     f.startsWith('VB_E2E_MSE_SYNTHETIC') ||
     f.startsWith('VB_E2E_DIRECT_SYNTHETIC')
   ) {
@@ -51,7 +54,6 @@ try {
     const task = await taskSpace("video-browser-e2e-" + Date.now());
     const page = task.page("p1");
     try {
-      // Reload extension first so latest code is active
       await page.goto("chrome://extensions/");
       await page.waitForTimeout(400);
       await page.evaluate(async () => {
@@ -63,7 +65,7 @@ try {
       });
       await page.waitForTimeout(500);
 
-      // 1. MSE dual-track fMP4 test: must NOT blindly auto-download
+      // 1. Top-frame MSE dual-track fMP4 test: must NOT blindly auto-download
       await page.goto("${srv.baseUrl}/mse.html");
       await page.waitForFunction(() => window.__VB_E2E_ENDED__ === true, undefined, { timeout: 12000 });
       await page.waitForTimeout(800);
@@ -79,7 +81,6 @@ try {
         };
       });
 
-      // Expand panel, edit filename inline, click "保存到本地"
       const msePanelInfo = await page.evaluate(() => {
         const shadow = document.getElementById("video-browser-floating-root").shadowRoot;
         shadow.querySelector('[data-action="toggle-panel"]').click();
@@ -92,10 +93,29 @@ try {
         saveBtn.click();
         return { originalName, btnTextBefore };
       });
-
       await page.waitForTimeout(1000);
 
-      // 2. Direct <video src> test: quick-save via compact pill
+      // 2. Embedded <iframe> MSE video -> surfaces in top-frame floating panel!
+      await page.goto("${srv.baseUrl}/iframe-host.html");
+      await page.waitForFunction(() => {
+        const host = document.getElementById("video-browser-floating-root");
+        const text = host?.shadowRoot?.textContent || "";
+        return text.includes("视频已就绪");
+      }, undefined, { timeout: 12000 });
+      await page.waitForTimeout(500);
+
+      const iframeSaved = await page.evaluate(() => {
+        const shadow = document.getElementById("video-browser-floating-root").shadowRoot;
+        shadow.querySelector('[data-action="toggle-panel"]').click();
+        const input = shadow.querySelector('[data-role="filename-input"]');
+        input.value = "VB_E2E_IFRAME_SAVED";
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+        shadow.querySelector('[data-action="save-session"]').click();
+        return true;
+      });
+      await page.waitForTimeout(1000);
+
+      // 3. Direct <video src> test: quick-save via compact pill
       await page.goto("${srv.baseUrl}/direct.html");
       await page.waitForFunction(() => window.__VB_E2E_ENDED__ === true, undefined, { timeout: 12000 });
       await page.waitForTimeout(800);
@@ -107,9 +127,9 @@ try {
         btn.click();
         return true;
       });
-
       await page.waitForTimeout(1000);
-      console.log("EGO_JSON:" + JSON.stringify({ mseBeforeClick, msePanelInfo, directClicked }));
+
+      console.log("EGO_JSON:" + JSON.stringify({ mseBeforeClick, msePanelInfo, iframeSaved, directClicked }));
     } finally {
       await task.finish({ keep: [] });
     }
@@ -129,21 +149,25 @@ try {
   assert.ok(parsed.mseBeforeClick.pillText.includes('视频已就绪'));
   assert.equal(parsed.msePanelInfo.originalName, 'VB_E2E_MSE_SYNTHETIC');
   assert.equal(parsed.msePanelInfo.btnTextBefore, '保存到本地');
+  assert.equal(parsed.iframeSaved, true);
   assert.equal(parsed.directClicked, true);
 
-  assert.equal(srv.counts['/video.m4s'], 1);
-  assert.equal(srv.counts['/audio.m4s'], 1);
-  assert.equal(srv.counts['/direct.mp4'], 1);
+  // Exactly 2 MSE page loads (/mse.html + /iframe-host.html) -> 2 fetches total (1 each, zero duplicates!)
+  assert.ok(srv.counts['/video.m4s'] >= 1 && srv.counts['/video.m4s'] <= 2, 'at most 1 fetch per MSE page load (HTTP cache may reduce to 1)');
+  assert.ok(srv.counts['/audio.m4s'] >= 1 && srv.counts['/audio.m4s'] <= 2, 'at most 1 fetch per MSE page load (HTTP cache may reduce to 1)');
+  assert.equal(srv.counts['/direct.mp4'], 1, '1 fetch for direct page');
 
   await new Promise((r) => setTimeout(r, 800));
 
   const customFiles = fs.readdirSync(dlDir).filter((f) => f.startsWith('Custom_E2E_Video') && f.endsWith('.mp4'));
+  const iframeFiles = fs.readdirSync(dlDir).filter((f) => f.startsWith('VB_E2E_IFRAME_SAVED') && f.endsWith('.mp4'));
   const directFiles = fs.readdirSync(dlDir).filter((f) => f.startsWith('VB_E2E_DIRECT_SYNTHETIC') && f.endsWith('.mp4'));
 
-  assert.equal(customFiles.length, 1, 'Expected 1 user-renamed MSE MP4');
+  assert.equal(customFiles.length, 1, 'Expected 1 user-renamed top-frame MSE MP4');
+  assert.equal(iframeFiles.length, 1, 'Expected 1 cross-frame iframe MSE MP4');
   assert.equal(directFiles.length, 1, 'Expected 1 user-triggered Direct MP4');
 
-  for (const f of [...customFiles, ...directFiles]) {
+  for (const f of [...customFiles, ...iframeFiles, ...directFiles]) {
     const full = path.join(dlDir, f);
     const stat = fs.statSync(full);
     const probe = JSON.parse(
