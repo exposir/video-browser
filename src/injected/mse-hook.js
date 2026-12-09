@@ -123,7 +123,7 @@
       id,
       type: 'direct',
       srcUrl,
-      videoEl,
+      videoEl: null,
       title: getPageTitle(),
       pageUrl: location.href,
       createdAt: nowMs(),

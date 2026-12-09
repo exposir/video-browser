@@ -1,0 +1,441 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import vm from 'node:vm';
+import { createRequire } from 'node:module';
+import { fileURLToPath } from 'node:url';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const rootDir = path.resolve(__dirname, '..');
+const require = createRequire(import.meta.url);
+const fmp4 = require('../src/injected/fmp4-muxer.js');
+
+function makeBox(type, payload) {
+  const out = new Uint8Array(8 + payload.length);
+  const view = new DataView(out.buffer);
+  view.setUint32(0, out.length, false);
+  for (let i = 0; i < 4; i++) out[4 + i] = type.charCodeAt(i);
+  out.set(payload, 8);
+  return out;
+}
+
+function makeInitSegment(trackId, timescale) {
+  const ftyp = makeBox('ftyp', new Uint8Array([0x69, 0x73, 0x6f, 0x6d, 0, 0, 0, 1]));
+  const mdhdP = new Uint8Array(24);
+  new DataView(mdhdP.buffer).setUint32(12, timescale, false);
+  const mdia = makeBox('mdia', makeBox('mdhd', mdhdP));
+
+  const tkhdP = new Uint8Array(84);
+  new DataView(tkhdP.buffer).setUint32(12, trackId, false);
+  const trak = makeBox('trak', fmp4.concatBytes([makeBox('tkhd', tkhdP), mdia]));
+
+  const trexP = new Uint8Array(24);
+  new DataView(trexP.buffer).setUint32(4, trackId, false);
+  const mvex = makeBox('mvex', makeBox('trex', trexP));
+
+  const mvhdP = new Uint8Array(100);
+  new DataView(mvhdP.buffer).setUint32(96, trackId + 1, false);
+  const moov = makeBox('moov', fmp4.concatBytes([makeBox('mvhd', mvhdP), trak, mvex]));
+  return fmp4.concatBytes([ftyp, moov]);
+}
+
+function makeFragment(trackId, decodeTime, payloadSize = 64) {
+  const tfhdP = new Uint8Array(8);
+  new DataView(tfhdP.buffer).setUint32(4, trackId, false);
+  const tfdtP = new Uint8Array(8);
+  new DataView(tfdtP.buffer).setUint32(4, decodeTime, false);
+  const traf = makeBox('traf', fmp4.concatBytes([makeBox('tfhd', tfhdP), makeBox('tfdt', tfdtP)]));
+  const moof = makeBox('moof', traf);
+  const mdat = makeBox('mdat', new Uint8Array(payloadSize).fill(0xab));
+  return fmp4.concatBytes([moof, mdat]);
+}
+
+/**
+ * Create an isolated browser-like VM sandbox and load fmp4-muxer.js + mse-hook.js.
+ */
+function createBrowserEnv({ title = 'Test Video: Demo/Clip', fetchImpl = null } = {}) {
+  const messageListeners = [];
+  const postedMessages = [];
+  const downloadedBlobs = [];
+  const videos = [];
+  let blobSeq = 0;
+  const blobRegistry = new Map();
+
+  class MockEventTarget {
+    constructor() {
+      this._listeners = new Map();
+    }
+    addEventListener(type, fn) {
+      if (!this._listeners.has(type)) this._listeners.set(type, []);
+      this._listeners.get(type).push(fn);
+    }
+    dispatchEvent(type) {
+      const list = this._listeners.get(type) || [];
+      for (const fn of list) fn({ type, target: this });
+    }
+  }
+
+  class MockHTMLMediaElement extends MockEventTarget {
+    constructor() {
+      super();
+      this.tagName = 'VIDEO';
+      this.src = '';
+      this.currentSrc = '';
+      this.duration = 0;
+      this.mediaKeys = null;
+      this._ranges = [];
+      this.buffered = {
+        get length() {
+          return 0;
+        },
+        start: () => 0,
+        end: () => 0,
+      };
+    }
+    setBuffered(ranges) {
+      this._ranges = ranges;
+      this.buffered = {
+        length: ranges.length,
+        start: (i) => ranges[i][0],
+        end: (i) => ranges[i][1],
+      };
+    }
+    setMediaKeys(keys) {
+      this.mediaKeys = keys;
+      return Promise.resolve();
+    }
+  }
+
+  class MockSourceBuffer {
+    constructor(mimeType) {
+      this.mimeType = mimeType;
+      this.appended = [];
+    }
+    appendBuffer(buf) {
+      this.appended.push(buf);
+    }
+  }
+
+  class MockMediaSource {
+    constructor() {
+      this.sourceBuffers = [];
+      this.ended = false;
+    }
+    addSourceBuffer(mimeType) {
+      const sb = new MockSourceBuffer(mimeType);
+      this.sourceBuffers.push(sb);
+      return sb;
+    }
+    endOfStream() {
+      this.ended = true;
+    }
+  }
+
+  const MockURL = {
+    createObjectURL(obj) {
+      const url = `blob:https://example.test/${++blobSeq}`;
+      blobRegistry.set(url, obj);
+      return url;
+    },
+    revokeObjectURL(url) {
+      blobRegistry.delete(url);
+    },
+  };
+
+  const anchorHost = {
+    appendChild(el) {
+      el._attached = true;
+    },
+  };
+
+  const mockDocument = {
+    title,
+    readyState: 'complete',
+    body: anchorHost,
+    documentElement: anchorHost,
+    querySelectorAll(sel) {
+      return sel === 'video' ? videos : [];
+    },
+    createElement(tag) {
+      if (tag === 'a') {
+        const a = {
+          href: '',
+          download: '',
+          style: {},
+          click() {
+            const blob = blobRegistry.get(this.href);
+            downloadedBlobs.push({
+              filename: this.download,
+              href: this.href,
+              size: blob ? blob.size : 0,
+              type: blob ? blob.type : '',
+              blob,
+            });
+          },
+          remove() {
+            this._attached = false;
+          },
+        };
+        return a;
+      }
+      return {};
+    },
+    addEventListener() {},
+  };
+
+  const mockWindow = {
+    location: { href: 'https://example.test/watch?v=123', hostname: 'example.test' },
+    document: mockDocument,
+    URL: MockURL,
+    MediaSource: MockMediaSource,
+    HTMLMediaElement: MockHTMLMediaElement,
+    Blob,
+    Uint8Array,
+    ArrayBuffer,
+    console,
+    setTimeout: (fn, ms) => {
+      const t = setTimeout(fn, ms);
+      if (t && typeof t.unref === 'function') t.unref();
+      return t;
+    },
+    clearTimeout,
+    fetch: fetchImpl || (() => Promise.reject(new Error('network disabled in test'))),
+    addEventListener(type, fn) {
+      if (type === 'message') messageListeners.push(fn);
+    },
+    postMessage(data) {
+      postedMessages.push(data);
+    },
+  };
+  mockWindow.window = mockWindow;
+  mockWindow.globalThis = mockWindow;
+
+  const ctx = vm.createContext(mockWindow);
+  const muxerCode = fs.readFileSync(path.join(rootDir, 'src/injected/fmp4-muxer.js'), 'utf8');
+  const hookCode = fs.readFileSync(path.join(rootDir, 'src/injected/mse-hook.js'), 'utf8');
+  vm.runInContext(muxerCode, ctx, { filename: 'fmp4-muxer.js' });
+  vm.runInContext(hookCode, ctx, { filename: 'mse-hook.js' });
+  const vmWindow = vm.runInContext('window', ctx);
+
+  function sendBridgeMessage(type, payload) {
+    for (const fn of messageListeners) {
+      fn({
+        source: vmWindow,
+        data: { source: 'video-browser-bridge', type, payload },
+      });
+    }
+  }
+
+  function getLatestSessions() {
+    for (let i = postedMessages.length - 1; i >= 0; i--) {
+      const m = postedMessages[i];
+      if (m.source === 'video-browser-main' && m.type === 'SESSIONS_UPDATE') {
+        return m.payload.sessions;
+      }
+    }
+    return [];
+  }
+
+  return {
+    window: mockWindow,
+    videos,
+    postedMessages,
+    downloadedBlobs,
+    sendBridgeMessage,
+    getLatestSessions,
+  };
+}
+
+test('MSE hook captures video+audio, deduplicates seek fragments, and auto-saves one muxed MP4 once buffered', async () => {
+  const env = createBrowserEnv({ title: 'My Demo: Video / 1080p' });
+  // Lower minSizeBytes for fast unit test
+  env.sendBridgeMessage('SETTINGS_UPDATE', {
+    autoSave: true,
+    autoMuxFmp4: true,
+    minSizeBytes: 256,
+  });
+
+  const ms = new env.window.MediaSource();
+  const blobUrl = env.window.URL.createObjectURL(ms);
+  const video = new env.window.HTMLMediaElement();
+  video.src = blobUrl;
+  video.currentSrc = blobUrl;
+  video.duration = 10;
+  env.videos.push(video);
+
+  const vBuf = ms.addSourceBuffer('video/mp4; codecs="avc1.64001f"');
+  const aBuf = ms.addSourceBuffer('audio/mp4; codecs="mp4a.40.2"');
+
+  vBuf.appendBuffer(makeInitSegment(1, 90000));
+  aBuf.appendBuffer(makeInitSegment(1, 48000));
+
+  const vFrag0 = makeFragment(1, 0, 200);
+  const vFrag1 = makeFragment(1, 90000, 200);
+  vBuf.appendBuffer(vFrag0);
+  vBuf.appendBuffer(vFrag0); // duplicate from seek -> must be ignored
+  vBuf.appendBuffer(vFrag1);
+
+  const aFrag0 = makeFragment(1, 0, 120);
+  aBuf.appendBuffer(aFrag0);
+  aBuf.appendBuffer(aFrag0); // duplicate -> must be ignored
+
+  // Partial buffer (50%) should NOT trigger auto-save yet
+  video.setBuffered([[0, 5]]);
+  video.dispatchEvent('progress');
+  assert.equal(env.downloadedBlobs.length, 0);
+
+  // Full buffer (100%) triggers auto-save once with muxed MP4
+  video.setBuffered([[0, 10]]);
+  video.dispatchEvent('progress');
+  await new Promise((r) => setTimeout(r, 20));
+
+  assert.equal(env.downloadedBlobs.length, 1);
+  assert.equal(env.downloadedBlobs[0].filename, 'My Demo Video 1080p.mp4');
+  assert.equal(env.downloadedBlobs[0].type, 'video/mp4');
+  assert.ok(env.downloadedBlobs[0].size > 500);
+
+  // Subsequent 'ended' event should NOT trigger duplicate auto-save
+  video.dispatchEvent('ended');
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(env.downloadedBlobs.length, 1);
+
+  // Verify deduplication: 2 unique video fragments + 1 unique audio fragment
+  env.sendBridgeMessage('REQUEST_STATE');
+  const sessions = env.getLatestSessions();
+  assert.equal(sessions.length, 1);
+  assert.equal(sessions[0].saved, true);
+  assert.equal(sessions[0].tracks[0].chunkCount, 2);
+  assert.equal(sessions[0].tracks[1].chunkCount, 1);
+});
+
+test('MSE hook immediately detects DRM (setMediaKeys / encrypted), wipes buffers, and refuses to save', async () => {
+  const env = createBrowserEnv({ title: 'DRM Protected Movie' });
+  env.sendBridgeMessage('SETTINGS_UPDATE', { autoSave: true, minSizeBytes: 100 });
+
+  const ms = new env.window.MediaSource();
+  const blobUrl = env.window.URL.createObjectURL(ms);
+  const video = new env.window.HTMLMediaElement();
+  video.src = blobUrl;
+  video.currentSrc = blobUrl;
+  video.duration = 10;
+  env.videos.push(video);
+
+  const vBuf = ms.addSourceBuffer('video/mp4; codecs="avc1.64001f"');
+  vBuf.appendBuffer(makeInitSegment(1, 90000));
+  vBuf.appendBuffer(makeFragment(1, 0, 300));
+
+  // Attach DRM keys
+  video.setMediaKeys({ keySystem: 'com.widevine.alpha' });
+  // Append more encrypted chunks after DRM detected -> must be ignored
+  vBuf.appendBuffer(makeFragment(1, 90000, 300));
+
+  video.setBuffered([[0, 10]]);
+  video.dispatchEvent('ended');
+  await new Promise((r) => setTimeout(r, 20));
+
+  assert.equal(env.downloadedBlobs.length, 0);
+
+  env.sendBridgeMessage('REQUEST_STATE');
+  const sessions = env.getLatestSessions();
+  assert.equal(sessions.length, 1);
+  assert.equal(sessions[0].drmProtected, true);
+  assert.equal(sessions[0].totalBytes, 0);
+
+  // Even manual save request must be ignored for DRM stream
+  env.sendBridgeMessage('SAVE_SESSION', { sessionId: sessions[0].id });
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(env.downloadedBlobs.length, 0);
+});
+
+test('WebM dual-track stream falls back to saving separate video and audio files', async () => {
+  const env = createBrowserEnv({ title: 'WebM Clip' });
+  env.sendBridgeMessage('SETTINGS_UPDATE', {
+    autoSave: true,
+    autoMuxFmp4: true,
+    minSizeBytes: 100,
+  });
+
+  const ms = new env.window.MediaSource();
+  const blobUrl = env.window.URL.createObjectURL(ms);
+  const video = new env.window.HTMLMediaElement();
+  video.src = blobUrl;
+  video.currentSrc = blobUrl;
+  video.duration = 5;
+  env.videos.push(video);
+
+  const vBuf = ms.addSourceBuffer('video/webm; codecs="vp9"');
+  const aBuf = ms.addSourceBuffer('audio/webm; codecs="opus"');
+  // EBML magic header 1A 45 DF A3
+  const vChunk = new Uint8Array(200);
+  vChunk.set([0x1a, 0x45, 0xdf, 0xa3], 0);
+  const aChunk = new Uint8Array(120);
+  aChunk.set([0x1a, 0x45, 0xdf, 0xa3], 0);
+
+  vBuf.appendBuffer(vChunk);
+  aBuf.appendBuffer(aChunk);
+
+  video.setBuffered([[0, 5]]);
+  video.dispatchEvent('ended');
+  // Wait > 400ms for staggered audio download
+  await new Promise((r) => setTimeout(r, 480));
+
+  assert.equal(env.downloadedBlobs.length, 2);
+  assert.equal(env.downloadedBlobs[0].filename, 'WebM Clip_video.webm');
+  assert.equal(env.downloadedBlobs[1].filename, 'WebM Clip_audio.webm');
+});
+
+test('Direct <video src> reuses cache via force-cache fetch and falls back to DOWNLOAD_URL on CORS error', async () => {
+  // Case 1: force-cache succeeds
+  let fetchOpts = null;
+  const env1 = createBrowserEnv({
+    title: 'Direct MP4',
+    fetchImpl: async (_url, opts) => {
+      fetchOpts = opts;
+      return {
+        ok: true,
+        headers: { get: () => 'video/mp4' },
+        blob: async () => new Blob([new Uint8Array(2048)], { type: 'video/mp4' }),
+      };
+    },
+  });
+  const v1 = new env1.window.HTMLMediaElement();
+  v1.src = 'https://cdn.example.test/clip.mp4';
+  v1.currentSrc = v1.src;
+  v1.duration = 8;
+  env1.videos.push(v1);
+
+  env1.sendBridgeMessage('REQUEST_STATE');
+  v1.setBuffered([[0, 8]]);
+  v1.dispatchEvent('ended');
+  await new Promise((r) => setTimeout(r, 30));
+
+  assert.equal(fetchOpts.cache, 'force-cache');
+  assert.equal(env1.downloadedBlobs.length, 1);
+  assert.equal(env1.downloadedBlobs[0].filename, 'Direct MP4.mp4');
+
+  // Case 2: CORS failure -> emits DOWNLOAD_URL to background
+  const env2 = createBrowserEnv({
+    title: 'CORS MP4',
+    fetchImpl: async () => {
+      throw new TypeError('Failed to fetch (CORS)');
+    },
+  });
+  const v2 = new env2.window.HTMLMediaElement();
+  v2.src = 'https://other-cdn.example.test/video.mp4';
+  v2.currentSrc = v2.src;
+  v2.duration = 8;
+  env2.videos.push(v2);
+
+  env2.sendBridgeMessage('REQUEST_STATE');
+  v2.setBuffered([[0, 8]]);
+  v2.dispatchEvent('ended');
+  await new Promise((r) => setTimeout(r, 30));
+
+  const dlMsg = env2.postedMessages.find(
+    (m) => m.source === 'video-browser-main' && m.type === 'DOWNLOAD_URL'
+  );
+  assert.ok(dlMsg);
+  assert.equal(dlMsg.payload.url, 'https://other-cdn.example.test/video.mp4');
+  assert.equal(dlMsg.payload.filename, 'CORS MP4.mp4');
+});
