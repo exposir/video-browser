@@ -1,13 +1,15 @@
 /**
- * Video Browser — MAIN world hook (runs at document_start).
+ * Video Browser — Production MAIN world hook (runs at document_start).
  *
- * Captures unencrypted HTML5/MSE media streams directly from the browser's
- * playback pipeline (single source, zero duplicate network requests).
- *
- * Explicit boundary:
- * - Never circumvents DRM (EME / Widevine / PlayReady / FairPlay).
- * - Automatically detects `encrypted` events or `mediaKeys` and excludes
- *   DRM-protected streams from capture.
+ * Capabilities:
+ * - Single-source capture via MediaSource / SourceBuffer.appendBuffer (zero extra requests).
+ * - ABR quality-switch isolation: tracks separate fMP4 representations when init segments change,
+ *   selecting the most complete representation on export so resolution switches never corrupt MP4s.
+ * - Memory budget guard (configurable maxMemoryMB, default 512 MB) with LRU eviction of stale sessions.
+ * - SPA navigation & asynchronous document.title tracking.
+ * - Direct <video src> support with force-cache reuse and background download fallback.
+ * - Strict DRM boundary: detects EME / mediaKeys / encrypted events, immediately wipes buffers,
+ *   and excludes DRM-protected streams.
  */
 (function initVideoBrowserHook() {
   'use strict';
@@ -22,23 +24,24 @@
   const settings = {
     autoSave: false,
     autoMuxFmp4: true,
-    minSizeBytes: 32 * 1024, // 512 KB minimum to ignore tiny ads/thumbnails/beeps
+    minSizeBytes: 32 * 1024,
+    maxMemoryMB: 512,
   };
 
   let sessionSeq = 0;
-  // Map<MediaSource, Session>
   const msToSession = new WeakMap();
-  // Map<blobUrl, Session>
   const blobUrlToSession = new Map();
-  // Map<sessionId, Session>
   const sessions = new Map();
-  // WeakMap<HTMLMediaElement, Session> for direct (non-MSE) <video src="...">
   const directVideoToSession = new WeakMap();
-  // WeakSet<HTMLMediaElement> already bound with listeners
   const boundVideos = new WeakSet();
 
   function nowMs() {
     return Date.now();
+  }
+
+  function getMaxMemoryBytes() {
+    const mb = Number(settings.maxMemoryMB) || 512;
+    return Math.max(64, mb) * 1024 * 1024;
   }
 
   function sanitizeFilename(name) {
@@ -70,23 +73,102 @@
     return 'unknown';
   }
 
+  function createRepresentation(initBytes, timescale) {
+    return {
+      initBytes: initBytes || null,
+      timescale: timescale || 1,
+      fragmentMap: new Map(),
+      fragments: [],
+      totalBytes: initBytes ? initBytes.length : 0,
+      chunkCount: 0,
+    };
+  }
+
   function createTrack(mimeType, sourceBuffer) {
     return {
       mimeType: mimeType || 'video/mp4',
       kind: classifyTrackKind(mimeType),
       sourceBuffer,
       isFmp4: (mimeType || '').toLowerCase().includes('mp4'),
-      initBytes: null,
-      timescale: 1,
-      // For fMP4 deduplication by decodeTime
-      fragmentMap: new Map(),
-      // Ordered list of { decodeTime, bytes }
-      fragments: [],
+      // ABR-safe fMP4 representations (one per unique init segment)
+      representations: [],
+      activeRep: null,
       // Raw fallback chunks for WebM or non-fMP4 containers
       rawChunks: [],
-      totalBytes: 0,
-      chunkCount: 0,
+      rawBytes: 0,
+      rawCount: 0,
     };
+  }
+
+  function getBestRepresentation(track) {
+    if (!track.representations || track.representations.length === 0) return null;
+    let best = track.representations[0];
+    for (let i = 1; i < track.representations.length; i++) {
+      const rep = track.representations[i];
+      if (rep.totalBytes > best.totalBytes) {
+        best = rep;
+      }
+    }
+    return best;
+  }
+
+  function getTrackTotalBytes(track) {
+    let total = track.rawBytes;
+    for (const rep of track.representations) total += rep.totalBytes;
+    return total;
+  }
+
+  function getTrackChunkCount(track) {
+    let count = track.rawCount;
+    for (const rep of track.representations) count += rep.chunkCount;
+    return count;
+  }
+
+  function getSessionTotalBytes(session) {
+    let total = 0;
+    for (const t of session.tracks) total += getTrackTotalBytes(t);
+    return total;
+  }
+
+  function getAllSessionsTotalBytes() {
+    let total = 0;
+    for (const s of sessions.values()) total += getSessionTotalBytes(s);
+    return total;
+  }
+
+  function releaseSessionBuffers(session) {
+    for (const t of session.tracks) {
+      t.representations = [];
+      t.activeRep = null;
+      t.rawChunks = [];
+      t.rawBytes = 0;
+      t.rawCount = 0;
+    }
+  }
+
+  function enforceMemoryBudget(activeSession) {
+    const limit = getMaxMemoryBytes();
+    if (getAllSessionsTotalBytes() <= limit) return true;
+
+    // First evict oldest inactive sessions (LRU)
+    const candidates = [...sessions.values()]
+      .filter((s) => s !== activeSession && getSessionTotalBytes(s) > 0)
+      .sort((a, b) => a.updatedAt - b.updatedAt);
+
+    for (const victim of candidates) {
+      releaseSessionBuffers(victim);
+      victim.evicted = true;
+      sessions.delete(victim.id);
+      if (victim.blobUrl) blobUrlToSession.delete(victim.blobUrl);
+      if (getAllSessionsTotalBytes() <= limit) return true;
+    }
+
+    // Still over budget: cap current session cleanly instead of crashing the tab
+    if (getAllSessionsTotalBytes() > limit) {
+      activeSession.memoryCapped = true;
+      return false;
+    }
+    return true;
   }
 
   function createMseSession(mediaSource) {
@@ -103,6 +185,7 @@
       updatedAt: nowMs(),
       tracks: [],
       drmProtected: false,
+      memoryCapped: false,
       ended: false,
       endOfStreamCalled: false,
       duration: 0,
@@ -130,6 +213,7 @@
       updatedAt: nowMs(),
       tracks: [],
       drmProtected: false,
+      memoryCapped: false,
       ended: false,
       endOfStreamCalled: false,
       duration: Number.isFinite(videoEl.duration) ? videoEl.duration : 0,
@@ -144,24 +228,11 @@
     return session;
   }
 
-  function getSessionTotalBytes(session) {
-    let total = 0;
-    for (const t of session.tracks) total += t.totalBytes;
-    return total;
-  }
-
   function markDrmProtected(session, reason) {
     if (!session || session.drmProtected) return;
     session.drmProtected = true;
     session.drmReason = reason || 'EME/DRM';
-    // Immediately release any buffered bytes for DRM streams
-    for (const t of session.tracks) {
-      t.initBytes = null;
-      t.fragmentMap.clear();
-      t.fragments = [];
-      t.rawChunks = [];
-      t.totalBytes = 0;
-    }
+    releaseSessionBuffers(session);
     session.updatedAt = nowMs();
     scheduleStateBroadcast();
   }
@@ -176,59 +247,79 @@
   }
 
   function appendChunkToTrack(session, track, rawData) {
-    if (session.drmProtected) return;
+    if (session.drmProtected || session.memoryCapped) return;
     const bytes = toUint8Array(rawData);
     if (!bytes || bytes.length === 0) return;
 
+    if (!enforceMemoryBudget(session)) {
+      scheduleStateBroadcast();
+      return;
+    }
+
     session.updatedAt = nowMs();
-    if (!session.title || session.title === location.hostname) {
-      session.title = getPageTitle();
+    const liveTitle = getPageTitle();
+    if (!session.saved && liveTitle && liveTitle !== location.hostname) {
+      session.title = liveTitle;
     }
 
     if (track.isFmp4 && FMP4 && FMP4.isIsoBmff(bytes)) {
       const inspected = FMP4.inspectChunk(bytes);
+
       if (inspected.initBytes) {
-        // Keep latest init segment (or update timescale)
-        if (!track.initBytes) {
-          track.totalBytes += inspected.initBytes.length;
-        } else {
-          track.totalBytes += inspected.initBytes.length - track.initBytes.length;
-        }
-        track.initBytes = inspected.initBytes;
-        if (inspected.timescale) {
-          track.timescale = inspected.timescale;
-        }
-      }
-      for (const frag of inspected.fragments) {
-        if (frag.decodeTime != null) {
-          const existing = track.fragmentMap.get(frag.decodeTime);
-          if (existing) {
-            // Skip duplicate fragment from seek / re-buffer
-            continue;
+        // Check if this init segment matches an existing representation (e.g. ABR switch back)
+        let matched = null;
+        for (const rep of track.representations) {
+          if (FMP4.bytesEqual(rep.initBytes, inspected.initBytes)) {
+            matched = rep;
+            break;
           }
-          track.fragmentMap.set(frag.decodeTime, frag);
-          track.fragments.push(frag);
-          track.totalBytes += frag.bytes.length;
-          track.chunkCount += 1;
+        }
+        if (matched) {
+          track.activeRep = matched;
         } else {
-          track.fragments.push(frag);
-          track.totalBytes += frag.bytes.length;
-          track.chunkCount += 1;
+          const rep = createRepresentation(inspected.initBytes, inspected.timescale || 1);
+          track.representations.push(rep);
+          track.activeRep = rep;
         }
       }
-      // Fallback if box structure had no recognized init/moof
+
+      if (inspected.fragments.length > 0) {
+        if (!track.activeRep) {
+          const rep = createRepresentation(null, inspected.timescale || 1);
+          track.representations.push(rep);
+          track.activeRep = rep;
+        }
+        const rep = track.activeRep;
+        for (const frag of inspected.fragments) {
+          if (frag.decodeTime != null) {
+            if (rep.fragmentMap.has(frag.decodeTime)) {
+              continue; // Seek / re-buffer duplicate
+            }
+            rep.fragmentMap.set(frag.decodeTime, frag);
+            rep.fragments.push(frag);
+            rep.totalBytes += frag.bytes.length;
+            rep.chunkCount += 1;
+          } else {
+            rep.fragments.push(frag);
+            rep.totalBytes += frag.bytes.length;
+            rep.chunkCount += 1;
+          }
+        }
+      }
+
       if (!inspected.initBytes && inspected.fragments.length === 0) {
         track.rawChunks.push(bytes);
-        track.totalBytes += bytes.length;
-        track.chunkCount += 1;
+        track.rawBytes += bytes.length;
+        track.rawCount += 1;
       }
     } else {
       track.isFmp4 = false;
       track.rawChunks.push(bytes);
-      track.totalBytes += bytes.length;
-      track.chunkCount += 1;
+      track.rawBytes += bytes.length;
+      track.rawCount += 1;
     }
 
+    enforceMemoryBudget(session);
     updateVideoProgress(session);
     scheduleStateBroadcast();
   }
@@ -261,7 +352,6 @@
   function updateVideoProgress(session) {
     if (!session || session.drmProtected) return;
 
-    // Try to locate matching <video> element if not linked yet
     if (!session.videoEl && session.blobUrl) {
       const videos = document.querySelectorAll('video');
       for (const v of videos) {
@@ -297,9 +387,8 @@
     if (session.type === 'mse') {
       const totalBytes = getSessionTotalBytes(session);
       if (totalBytes < settings.minSizeBytes) return;
-      // Ensure we have at least one video track (avoid saving audio-only previews automatically)
       const hasVideo = session.tracks.some(
-        (t) => t.kind === 'video' && t.totalBytes > 0
+        (t) => t.kind === 'video' && getTrackTotalBytes(t) > 0
       );
       if (!hasVideo) return;
     }
@@ -321,20 +410,24 @@
   }
 
   function buildTrackBlobParts(track) {
-    if (track.isFmp4 && track.initBytes && track.fragments.length > 0) {
-      const sorted = track.fragments.slice().sort((a, b) => {
+    const bestRep = getBestRepresentation(track);
+    if (track.isFmp4 && bestRep && bestRep.initBytes && bestRep.fragments.length > 0) {
+      const sorted = bestRep.fragments.slice().sort((a, b) => {
         if (a.decodeTime == null || b.decodeTime == null) return 0;
         return a.decodeTime - b.decodeTime;
       });
-      return [track.initBytes, ...sorted.map((f) => f.bytes)];
+      return [bestRep.initBytes, ...sorted.map((f) => f.bytes)];
     }
     if (track.rawChunks.length > 0) {
       return track.rawChunks;
     }
-    const parts = [];
-    if (track.initBytes) parts.push(track.initBytes);
-    for (const f of track.fragments) parts.push(f.bytes);
-    return parts;
+    if (bestRep) {
+      const parts = [];
+      if (bestRep.initBytes) parts.push(bestRep.initBytes);
+      for (const f of bestRep.fragments) parts.push(f.bytes);
+      return parts;
+    }
+    return [];
   }
 
   async function exportSession(session, opts = {}) {
@@ -342,12 +435,11 @@
     session.saving = true;
     scheduleStateBroadcast();
 
-    const baseName = sanitizeFilename(session.title || getPageTitle());
+    const baseName = sanitizeFilename(opts.customFilename || session.title || getPageTitle());
     const savedFiles = [];
 
     try {
       if (session.type === 'direct') {
-        // Direct progressive <video src="...">: try force-cache fetch first to reuse browser cache
         const ext = getExtensionFromMime('', 'video');
         const filename = `${baseName}.${ext}`;
         let downloadedViaBlob = false;
@@ -368,7 +460,7 @@
             }
           }
         } catch (_err) {
-          // CORS-restricted direct media: fall back to chrome.downloads in background
+          // CORS-restricted direct media -> background chrome.downloads fallback
         }
 
         if (!downloadedViaBlob) {
@@ -387,17 +479,17 @@
           savedFiles.push(filename);
         }
       } else {
-        // MSE session
-        const activeTracks = session.tracks.filter((t) => t.totalBytes > 0);
+        const activeTracks = session.tracks.filter((t) => getTrackTotalBytes(t) > 0);
         const videoTracks = activeTracks.filter((t) => t.kind === 'video');
         const audioTracks = activeTracks.filter((t) => t.kind === 'audio');
 
-        // Pick largest video & audio tracks (in case of multiple quality switches)
-        videoTracks.sort((a, b) => b.totalBytes - a.totalBytes);
-        audioTracks.sort((a, b) => b.totalBytes - a.totalBytes);
+        videoTracks.sort((a, b) => getTrackTotalBytes(b) - getTrackTotalBytes(a));
+        audioTracks.sort((a, b) => getTrackTotalBytes(b) - getTrackTotalBytes(a));
 
         const primaryVideo = videoTracks[0] || null;
         const primaryAudio = audioTracks[0] || null;
+        const vRep = primaryVideo ? getBestRepresentation(primaryVideo) : null;
+        const aRep = primaryAudio ? getBestRepresentation(primaryAudio) : null;
 
         let muxed = false;
         if (
@@ -407,13 +499,15 @@
           primaryAudio &&
           primaryVideo.isFmp4 &&
           primaryAudio.isFmp4 &&
-          primaryVideo.initBytes &&
-          primaryAudio.initBytes &&
-          primaryVideo.fragments.length > 0 &&
-          primaryAudio.fragments.length > 0
+          vRep &&
+          aRep &&
+          vRep.initBytes &&
+          aRep.initBytes &&
+          vRep.fragments.length > 0 &&
+          aRep.fragments.length > 0
         ) {
           try {
-            const muxedParts = FMP4.muxFmp4Tracks(primaryVideo, primaryAudio);
+            const muxedParts = FMP4.muxFmp4Tracks(vRep, aRep);
             const blob = new Blob(muxedParts, { type: 'video/mp4' });
             const filename = `${baseName}.mp4`;
             triggerBlobDownload(blob, filename);
@@ -528,7 +622,7 @@
     }
   }
 
-  // --- Hook 1: URL.createObjectURL (map MediaSource -> blob URL) ---
+  // --- Hook 1: URL.createObjectURL ---
   const origCreateObjectURL = URL.createObjectURL;
   if (typeof origCreateObjectURL === 'function') {
     URL.createObjectURL = function hookedCreateObjectURL(obj) {
@@ -609,7 +703,6 @@
     };
   }
 
-  // --- Observe <video> elements dynamically ---
   function scanVideos() {
     const videos = document.querySelectorAll('video');
     for (const v of videos) inspectVideoElement(v);
@@ -635,14 +728,13 @@
     }
   }
 
-  // --- Bridge state serialization ---
   let broadcastTimer = null;
   function scheduleStateBroadcast() {
     if (broadcastTimer) return;
     broadcastTimer = setTimeout(() => {
       broadcastTimer = null;
       broadcastState();
-    }, 350);
+    }, 300);
   }
 
   function serializeSessions() {
@@ -661,6 +753,7 @@
         ended: s.ended,
         endOfStreamCalled: s.endOfStreamCalled,
         drmProtected: s.drmProtected,
+        memoryCapped: s.memoryCapped,
         saved: s.saved,
         saving: s.saving,
         savedFiles: s.savedFiles,
@@ -668,8 +761,9 @@
           kind: t.kind,
           mimeType: t.mimeType,
           isFmp4: t.isFmp4,
-          totalBytes: t.totalBytes,
-          chunkCount: t.chunkCount,
+          representations: t.representations.length,
+          totalBytes: getTrackTotalBytes(t),
+          chunkCount: getTrackChunkCount(t),
         })),
         updatedAt: s.updatedAt,
       });
@@ -691,7 +785,6 @@
     );
   }
 
-  // --- Handle commands from ISOLATED bridge ---
   window.addEventListener('message', (event) => {
     if (event.source !== window || !event.data) return;
     if (event.data.source !== MSG_FROM_BRIDGE) return;
@@ -701,13 +794,20 @@
       if (typeof payload.autoSave === 'boolean') settings.autoSave = payload.autoSave;
       if (typeof payload.autoMuxFmp4 === 'boolean') settings.autoMuxFmp4 = payload.autoMuxFmp4;
       if (typeof payload.minSizeBytes === 'number') settings.minSizeBytes = payload.minSizeBytes;
+      if (typeof payload.maxMemoryMB === 'number') settings.maxMemoryMB = payload.maxMemoryMB;
     } else if (type === 'REQUEST_STATE') {
       scanVideos();
       broadcastState();
     } else if (type === 'SAVE_SESSION' && payload && payload.sessionId) {
       const s = sessions.get(payload.sessionId);
-      if (s) exportSession(s, { trigger: 'manual' });
+      if (s) {
+        exportSession(s, {
+          trigger: 'manual',
+          customFilename: payload.customFilename || undefined,
+        });
+      }
     } else if (type === 'CLEAR_SESSIONS') {
+      for (const s of sessions.values()) releaseSessionBuffers(s);
       sessions.clear();
       blobUrlToSession.clear();
       broadcastState();

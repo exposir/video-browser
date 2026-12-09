@@ -11,6 +11,7 @@
     <div class="brand">
       <span class="dot"></span>
       <h1>Video Browser</h1>
+      <span class="ver">v1.0</span>
     </div>
     <button id="clearBtn" class="ghost-btn" title="清空当前页记录">清空</button>
   </header>
@@ -27,6 +28,14 @@
     <label class="toggle-row">
       <span>fMP4 音视频自动合并（单文件）</span>
       <input type="checkbox" id="autoMuxToggle" checked />
+    </label>
+    <label class="toggle-row">
+      <span>单标签页缓冲内存上限</span>
+      <select id="maxMemorySelect" class="select-input">
+        <option value="256">256 MB</option>
+        <option value="512" selected>512 MB</option>
+        <option value="1024">1024 MB</option>
+      </select>
     </label>
   </section>
 

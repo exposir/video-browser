@@ -1,12 +1,16 @@
 /**
- * Lightweight pure-JS ISO BMFF (fMP4) inspector & single-file muxer.
+ * Production pure-JS ISO BMFF (fMP4) inspector & single-file muxer.
  *
  * Responsibilities:
- * 1. Parse top-level MP4 boxes (ftyp, moov, moof, mdat, sidx, styp, etc.).
+ * 1. Parse top-level & nested MP4 boxes (ftyp, moov, moof, mdat, sidx, styp, etc.).
  * 2. Distinguish initialization segments (ftyp/moov) from media fragments (moof+mdat).
- * 3. Extract Track Fragment Decode Time (tfdt) for seek/re-buffer deduplication.
- * 4. Merge separate fMP4 video + audio tracks into one playable fragmented MP4
- *    without issuing any extra network requests or requiring ffmpeg/wasm.
+ * 3. Extract Track Fragment Decode Time (tfdt) & timescale for seek/re-buffer deduplication.
+ * 4. Detect initialization segment changes (ABR quality switches) via byte comparison.
+ * 5. Merge separate fMP4 video + audio tracks into one standards-compliant fragmented MP4:
+ *    - Rewrites track_ID in tkhd, trex, and tfhd (video=1, audio=2)
+ *    - Updates mvhd.next_track_ID = 3
+ *    - Interleaves moof+mdat fragments by decode timestamp
+ *    - Renumbers mfhd sequence_number monotonically (1..N) for strict players (QuickTime/Safari)
  */
 (function initFmp4Muxer(globalScope) {
   'use strict';
@@ -44,10 +48,15 @@
     );
   }
 
-  /**
-   * Parse top-level boxes within [start, end).
-   * Returns array of { type, start, end, headerSize, size }.
-   */
+  function bytesEqual(a, b) {
+    if (a === b) return true;
+    if (!a || !b || a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i++) {
+      if (a[i] !== b[i]) return false;
+    }
+    return true;
+  }
+
   function parseBoxes(bytes, start = 0, end = bytes.length) {
     const boxes = [];
     let offset = start;
@@ -98,9 +107,6 @@
     return children.filter((b) => b.type === targetType);
   }
 
-  /**
-   * Extract baseMediaDecodeTime from a moof box (returns null if absent).
-   */
   function extractMoofDecodeTime(bytes, moofBox) {
     const traf = findChildBox(bytes, moofBox, 'traf');
     if (!traf) return null;
@@ -118,9 +124,6 @@
     return readUint32(bytes, payloadStart + 4);
   }
 
-  /**
-   * Extract timescale from a moov box (mdhd inside trak -> mdia -> mdhd).
-   */
   function extractTimescale(bytes, moovBox) {
     const trak = findChildBox(bytes, moovBox, 'trak');
     if (!trak) return 1;
@@ -138,9 +141,6 @@
     return ts > 0 ? ts : 1;
   }
 
-  /**
-   * Check whether a byte buffer looks like ISO BMFF (fMP4).
-   */
   function isIsoBmff(bytes) {
     if (!bytes || bytes.length < 8) return false;
     const boxes = parseBoxes(bytes);
@@ -149,11 +149,6 @@
     return boxes.some((b) => known.has(b.type));
   }
 
-  /**
-   * Inspect an appended chunk and split out:
-   * - initBytes (ftyp + moov if present)
-   * - fragments: [{ decodeTime, bytes }] for each moof + mdat pair
-   */
   function inspectChunk(bytes) {
     const boxes = parseBoxes(bytes);
     const initParts = [];
@@ -169,7 +164,6 @@
         }
       } else if (box.type === 'moof') {
         const decodeTime = extractMoofDecodeTime(bytes, box);
-        // Pair with the immediately following mdat (allowing optional free/emsg between)
         let end = box.end;
         let j = i + 1;
         while (j < boxes.length && (boxes[j].type === 'free' || boxes[j].type === 'emsg')) {
@@ -218,9 +212,6 @@
     return out;
   }
 
-  /**
-   * Rewrite track_ID inside a cloned trak box (tkhd).
-   */
   function rewriteTrakTrackId(trakBytes, newTrackId) {
     const copy = trakBytes.slice();
     const boxes = parseBoxes(copy);
@@ -229,7 +220,6 @@
     if (tkhd) {
       const p = tkhd.start + tkhd.headerSize;
       const version = copy[p];
-      // FullBox header (4) + creation_time + modification_time
       const trackIdOffset = version === 1 ? p + 4 + 16 : p + 4 + 8;
       if (trackIdOffset + 4 <= tkhd.end) {
         writeUint32(copy, trackIdOffset, newTrackId);
@@ -238,15 +228,11 @@
     return copy;
   }
 
-  /**
-   * Rewrite track_ID inside a cloned trex box.
-   */
   function rewriteTrexTrackId(trexBytes, newTrackId) {
     const copy = trexBytes.slice();
     const boxes = parseBoxes(copy);
     if (boxes.length !== 1 || boxes[0].type !== 'trex') return copy;
     const p = boxes[0].start + boxes[0].headerSize;
-    // FullBox header (4) + track_ID (4)
     if (p + 8 <= boxes[0].end) {
       writeUint32(copy, p + 4, newTrackId);
     }
@@ -254,19 +240,28 @@
   }
 
   /**
-   * Rewrite track_ID inside all traf -> tfhd boxes of a moof+mdat fragment.
+   * Rewrite track_ID in all traf->tfhd boxes and optionally sequence_number in mfhd.
    */
-  function rewriteFragmentTrackId(fragmentBytes, newTrackId) {
+  function rewriteFragmentHeaders(fragmentBytes, newTrackId, sequenceNumber) {
     const copy = fragmentBytes.slice();
     const boxes = parseBoxes(copy);
     for (const box of boxes) {
       if (box.type !== 'moof') continue;
+      if (typeof sequenceNumber === 'number') {
+        const mfhd = findChildBox(copy, box, 'mfhd');
+        if (mfhd) {
+          const p = mfhd.start + mfhd.headerSize;
+          // FullBox header (4) + sequence_number (4)
+          if (p + 8 <= mfhd.end) {
+            writeUint32(copy, p + 4, sequenceNumber);
+          }
+        }
+      }
       const trafs = findChildBoxes(copy, box, 'traf');
       for (const traf of trafs) {
         const tfhd = findChildBox(copy, traf, 'tfhd');
         if (tfhd) {
           const p = tfhd.start + tfhd.headerSize;
-          // FullBox header (4) + track_ID (4)
           if (p + 8 <= tfhd.end) {
             writeUint32(copy, p + 4, newTrackId);
           }
@@ -276,10 +271,6 @@
     return copy;
   }
 
-  /**
-   * Build a merged ftyp + moov init segment from video init + audio init.
-   * Assigns video track_ID = 1, audio track_ID = 2.
-   */
   function mergeInitSegments(videoInitBytes, audioInitBytes) {
     const vBoxes = parseBoxes(videoInitBytes);
     const aBoxes = parseBoxes(audioInitBytes);
@@ -299,11 +290,9 @@
       throw new Error('Missing mvhd or trak box in init segment');
     }
 
-    // Clone mvhd and set next_track_ID = 3
     const mvhdBytes = videoInitBytes.slice(vMvhd.start, vMvhd.end);
     const mvhdPayloadStart = vMvhd.headerSize;
     const mvhdVersion = mvhdBytes[mvhdPayloadStart];
-    // next_track_ID is always the last 4 bytes of mvhd
     if (mvhdBytes.length >= mvhdPayloadStart + (mvhdVersion === 1 ? 112 : 100)) {
       writeUint32(mvhdBytes, mvhdBytes.length - 4, 3);
     }
@@ -317,7 +306,6 @@
       2
     );
 
-    // Combine mvex (mehd optional + trex for both tracks)
     const vMvex = findChildBox(videoInitBytes, vMoov, 'mvex');
     const aMvex = findChildBox(audioInitBytes, aMoov, 'mvex');
     const mvexChildren = [];
@@ -355,11 +343,6 @@
     return concatBytes(parts);
   }
 
-  /**
-   * Mux two fMP4 tracks into a single Uint8Array[].
-   * Each track: { initBytes: Uint8Array, timescale: number, fragments: [{ decodeTime, bytes }] }
-   * Returns an array of Uint8Array chunks suitable for `new Blob(parts, { type: 'video/mp4' })`.
-   */
   function muxFmp4Tracks(videoTrack, audioTrack) {
     const mergedInit = mergeInitSegments(videoTrack.initBytes, audioTrack.initBytes);
     const vTs = videoTrack.timescale || 1;
@@ -371,7 +354,8 @@
         timeSec: frag.decodeTime != null ? frag.decodeTime / vTs : idx,
         order: 0,
         idx,
-        bytes: rewriteFragmentTrackId(frag.bytes, 1),
+        trackId: 1,
+        bytes: frag.bytes,
       });
     });
     audioTrack.fragments.forEach((frag, idx) => {
@@ -379,7 +363,8 @@
         timeSec: frag.decodeTime != null ? frag.decodeTime / aTs : idx,
         order: 1,
         idx,
-        bytes: rewriteFragmentTrackId(frag.bytes, 2),
+        trackId: 2,
+        bytes: frag.bytes,
       });
     });
 
@@ -389,11 +374,17 @@
       return a.idx - b.idx;
     });
 
-    return [mergedInit, ...timeline.map((item) => item.bytes)];
+    const out = [mergedInit];
+    for (let i = 0; i < timeline.length; i++) {
+      const item = timeline[i];
+      out.push(rewriteFragmentHeaders(item.bytes, item.trackId, i + 1));
+    }
+    return out;
   }
 
   const api = {
     parseBoxes,
+    bytesEqual,
     isIsoBmff,
     inspectChunk,
     mergeInitSegments,

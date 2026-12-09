@@ -16,6 +16,7 @@ function loadServiceWorker() {
   };
   const badgeState = new Map();
   const downloadCalls = [];
+  const sentTabMessages = [];
 
   const chrome = {
     runtime: {
@@ -41,6 +42,10 @@ function loadServiceWorker() {
       },
     },
     tabs: {
+      sendMessage: (tabId, msg, opts, cb) => {
+        sentTabMessages.push({ tabId, msg, opts });
+        if (typeof cb === 'function') cb({ ok: true });
+      },
       onRemoved: { addListener: (fn) => listeners.tabRemoved.push(fn) },
       onUpdated: { addListener: (fn) => listeners.tabUpdated.push(fn) },
     },
@@ -61,7 +66,7 @@ function loadServiceWorker() {
     });
   }
 
-  return { listeners, badgeState, downloadCalls, dispatchMessage };
+  return { listeners, badgeState, downloadCalls, sentTabMessages, dispatchMessage };
 }
 
 test('service-worker merges multi-frame sessions, updates badge states, and cleans up on navigation', async () => {
@@ -122,4 +127,37 @@ test('service-worker delegates DOWNLOAD_URL to chrome.downloads.download', async
   assert.equal(sw.downloadCalls.length, 1);
   assert.equal(sw.downloadCalls[0].url, 'https://cdn.example.test/sample.mp4');
   assert.equal(sw.downloadCalls[0].filename, 'Sample.mp4');
+});
+
+test('service-worker pushes merged iframe sessions to top frame and routes ROUTE_SAVE_SESSION to target frameId', async () => {
+  const sw = loadServiceWorker();
+  await sw.dispatchMessage(
+    {
+      type: 'TAB_SESSIONS_UPDATE',
+      sessions: [{ id: 'iframe_s1', updatedAt: 500, drmProtected: false, saved: false }],
+    },
+    { tab: { id: 9 }, frameId: 3 }
+  );
+
+  const pushMsg = sw.sentTabMessages.find(
+    (m) => m.tabId === 9 && m.opts.frameId === 0 && m.msg.type === 'MERGED_SESSIONS_PUSH'
+  );
+  assert.ok(pushMsg, 'merged sessions pushed to top frame');
+  assert.equal(pushMsg.msg.sessions[0].frameId, 3);
+
+  await sw.dispatchMessage(
+    {
+      type: 'ROUTE_SAVE_SESSION',
+      sessionId: 'iframe_s1',
+      frameId: 3,
+      customFilename: 'From_Iframe',
+    },
+    { tab: { id: 9 }, frameId: 0 }
+  );
+
+  const routed = sw.sentTabMessages.find(
+    (m) => m.tabId === 9 && m.opts.frameId === 3 && m.msg.type === 'SAVE_SESSION'
+  );
+  assert.ok(routed, 'SAVE_SESSION routed to iframe 3');
+  assert.equal(routed.msg.customFilename, 'From_Iframe');
 });

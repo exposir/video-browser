@@ -1,7 +1,11 @@
 /**
- * Video Browser — Background Service Worker (MV3).
- * Tracks per-tab video capture sessions across frames, updates the toolbar badge,
- * and handles direct-URL downloads via chrome.downloads.
+ * Video Browser — Production Background Service Worker (MV3).
+ *
+ * - Aggregates captured video sessions across all frames (top frame + iframes) per tab.
+ * - Pushes merged tab sessions back to frame 0 so the top-frame floating panel
+ *   can display and save embedded iframe videos seamlessly.
+ * - Routes SAVE_SESSION / CLEAR_SESSIONS to the exact target frameId.
+ * - Manages toolbar badge state and chrome.downloads fallback for CORS direct URLs.
  */
 'use strict';
 
@@ -37,6 +41,19 @@ function updateBadge(tabId) {
   chrome.action.setBadgeBackgroundColor({ tabId, color });
 }
 
+function pushMergedToTopFrame(tabId) {
+  if (!chrome.tabs || typeof chrome.tabs.sendMessage !== 'function') return;
+  const merged = getMergedTabSessions(tabId);
+  chrome.tabs.sendMessage(
+    tabId,
+    { type: 'MERGED_SESSIONS_PUSH', sessions: merged },
+    { frameId: 0 },
+    () => {
+      void chrome.runtime.lastError;
+    }
+  );
+}
+
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (!msg || !msg.type) return;
 
@@ -50,13 +67,49 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     }
     frameMap.set(frameId, Array.isArray(msg.sessions) ? msg.sessions : []);
     updateBadge(tabId);
+    pushMergedToTopFrame(tabId);
     sendResponse({ ok: true });
     return;
   }
 
   if (msg.type === 'GET_TAB_SESSIONS') {
-    const tabId = msg.tabId;
-    sendResponse({ sessions: getMergedTabSessions(tabId) });
+    const tabId = msg.tabId ?? (sender.tab && sender.tab.id);
+    sendResponse({ sessions: tabId != null ? getMergedTabSessions(tabId) : [] });
+    return;
+  }
+
+  if (msg.type === 'ROUTE_SAVE_SESSION' && sender.tab && sender.tab.id != null) {
+    const tabId = sender.tab.id;
+    const targetFrameId = msg.frameId ?? 0;
+    chrome.tabs.sendMessage(
+      tabId,
+      {
+        type: 'SAVE_SESSION',
+        sessionId: msg.sessionId,
+        customFilename: msg.customFilename,
+      },
+      { frameId: targetFrameId },
+      () => {
+        void chrome.runtime.lastError;
+      }
+    );
+    sendResponse({ ok: true });
+    return;
+  }
+
+  if (msg.type === 'ROUTE_CLEAR_SESSIONS' && sender.tab && sender.tab.id != null) {
+    const tabId = sender.tab.id;
+    const frameMap = tabFrameSessions.get(tabId);
+    const frameIds = frameMap ? [...frameMap.keys()] : [0];
+    for (const fid of frameIds) {
+      chrome.tabs.sendMessage(tabId, { type: 'CLEAR_SESSIONS' }, { frameId: fid }, () => {
+        void chrome.runtime.lastError;
+      });
+    }
+    tabFrameSessions.delete(tabId);
+    chrome.action.setBadgeText({ tabId, text: '' });
+    pushMergedToTopFrame(tabId);
+    sendResponse({ ok: true });
     return;
   }
 
@@ -75,7 +128,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         }
       }
     );
-    return true; // async response
+    return true;
   }
 });
 

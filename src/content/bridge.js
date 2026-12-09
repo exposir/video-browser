@@ -1,7 +1,10 @@
 /**
- * Video Browser — ISOLATED world bridge.
- * Syncs settings from chrome.storage.local, drives the in-page floating panel,
- * and relays video session state and commands between MAIN world and background.
+ * Video Browser — Production ISOLATED world bridge.
+ *
+ * - Syncs settings (including maxMemoryMB, autoSave, showFloatingPanel, panelPosition)
+ *   from chrome.storage.local to MAIN world and the top-frame floating panel.
+ * - Relays cross-frame merged sessions from the service worker so embedded iframe
+ *   videos appear seamlessly in the top-frame floating panel.
  */
 (function initBridge() {
   'use strict';
@@ -14,6 +17,8 @@
     autoMuxFmp4: true,
     showFloatingPanel: true,
     minSizeBytes: 32 * 1024,
+    maxMemoryMB: 512,
+    panelPosition: null,
   };
 
   let latestSettings = { ...DEFAULT_SETTINGS };
@@ -31,8 +36,32 @@
 
   if (window === window.top && window.__VB_PANEL__) {
     window.__VB_PANEL__.configure({
-      onSave: (sessionId) => postToMain('SAVE_SESSION', { sessionId }),
-      onClear: () => postToMain('CLEAR_SESSIONS'),
+      onSave: (sessionId, opts = {}) => {
+        const target = latestSessions.find((s) => s.id === sessionId);
+        const frameId = target && typeof target.frameId === 'number' ? target.frameId : 0;
+        if (frameId === 0) {
+          postToMain('SAVE_SESSION', {
+            sessionId,
+            customFilename: opts.customFilename,
+          });
+        } else {
+          chrome.runtime.sendMessage(
+            {
+              type: 'ROUTE_SAVE_SESSION',
+              sessionId,
+              frameId,
+              customFilename: opts.customFilename,
+            },
+            () => void chrome.runtime.lastError
+          );
+        }
+      },
+      onClear: () => {
+        chrome.runtime.sendMessage({ type: 'ROUTE_CLEAR_SESSIONS' }, () => {
+          void chrome.runtime.lastError;
+        });
+        postToMain('CLEAR_SESSIONS');
+      },
       onToggleSetting: (key, val) => {
         chrome.storage.local.set({ [key]: val });
       },
@@ -55,25 +84,33 @@
     pushSettings();
   });
 
-  // Relay MAIN -> background & floating panel
+  // Relay MAIN -> background & top-frame panel
   window.addEventListener('message', (event) => {
     if (event.source !== window || !event.data) return;
     if (event.data.source !== MSG_FROM_MAIN) return;
 
     const { type, payload } = event.data;
     if (type === 'SESSIONS_UPDATE') {
-      latestSessions = Array.isArray(payload.sessions) ? payload.sessions : [];
-      syncPanel();
+      const localSessions = Array.isArray(payload.sessions) ? payload.sessions : [];
+      if (window === window.top) {
+        // Optimistically update top-frame sessions before merged push arrives
+        const otherFrames = latestSessions.filter(
+          (s) => typeof s.frameId === 'number' && s.frameId !== 0
+        );
+        latestSessions = [
+          ...localSessions.map((s) => ({ ...s, frameId: 0 })),
+          ...otherFrames,
+        ].sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+        syncPanel();
+      }
       chrome.runtime.sendMessage(
         {
           type: 'TAB_SESSIONS_UPDATE',
           isTopFrame: window === window.top,
           frameUrl: location.href,
-          sessions: latestSessions,
+          sessions: localSessions,
         },
-        () => {
-          void chrome.runtime.lastError;
-        }
+        () => void chrome.runtime.lastError
       );
     } else if (type === 'DOWNLOAD_URL') {
       chrome.runtime.sendMessage(
@@ -82,18 +119,23 @@
           url: payload.url,
           filename: payload.filename,
         },
-        () => {
-          void chrome.runtime.lastError;
-        }
+        () => void chrome.runtime.lastError
       );
     }
   });
 
-  // Relay popup/background -> MAIN
+  // Relay popup/background -> MAIN & top-frame panel
   chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     if (!msg || !msg.type) return;
-    if (msg.type === 'SAVE_SESSION') {
-      postToMain('SAVE_SESSION', { sessionId: msg.sessionId });
+    if (msg.type === 'MERGED_SESSIONS_PUSH' && window === window.top) {
+      latestSessions = Array.isArray(msg.sessions) ? msg.sessions : [];
+      syncPanel();
+      sendResponse({ ok: true });
+    } else if (msg.type === 'SAVE_SESSION') {
+      postToMain('SAVE_SESSION', {
+        sessionId: msg.sessionId,
+        customFilename: msg.customFilename,
+      });
       sendResponse({ ok: true });
     } else if (msg.type === 'CLEAR_SESSIONS') {
       postToMain('CLEAR_SESSIONS');

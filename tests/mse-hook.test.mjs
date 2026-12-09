@@ -478,3 +478,43 @@ test('Direct <video src> reuses cache via force-cache fetch and falls back to DO
   assert.equal(dlMsg.payload.url, 'https://other-cdn.example.test/video.mp4');
   assert.equal(dlMsg.payload.filename, 'CORS MP4.mp4');
 });
+
+test('ABR quality switch isolates representations by init segment and exports customFilename cleanly', async () => {
+  const env = createBrowserEnv({ title: 'ABR Video' });
+  env.sendBridgeMessage('SETTINGS_UPDATE', { autoSave: false, autoMuxFmp4: true, minSizeBytes: 100 });
+
+  const ms = new env.window.MediaSource();
+  const blobUrl = env.window.URL.createObjectURL(ms);
+  const video = new env.window.HTMLMediaElement();
+  video.src = blobUrl;
+  video.currentSrc = blobUrl;
+  video.duration = 10;
+  env.videos.push(video);
+
+  const vBuf = ms.addSourceBuffer('video/mp4; codecs="avc1.64001f"');
+  // Representation A (e.g., 480p, timescale 30000): 1 small fragment
+  vBuf.appendBuffer(makeInitSegment(1, 30000));
+  vBuf.appendBuffer(makeFragment(1, 0, 120));
+
+  // ABR switches to Representation B (e.g., 1080p, timescale 90000): 2 larger fragments
+  vBuf.appendBuffer(makeInitSegment(1, 90000));
+  vBuf.appendBuffer(makeFragment(1, 0, 400));
+  vBuf.appendBuffer(makeFragment(1, 90000, 400));
+
+  env.sendBridgeMessage('REQUEST_STATE');
+  const sessions = env.getLatestSessions();
+  assert.equal(sessions.length, 1);
+  assert.equal(sessions[0].tracks[0].representations, 2);
+
+  // User saves with a custom filename
+  env.sendBridgeMessage('SAVE_SESSION', {
+    sessionId: sessions[0].id,
+    customFilename: 'My_Renamed_1080p_Clip',
+  });
+  await new Promise((r) => setTimeout(r, 30));
+
+  assert.equal(env.downloadedBlobs.length, 1);
+  assert.equal(env.downloadedBlobs[0].filename, 'My_Renamed_1080p_Clip.mp4');
+  // Exported size should match the 1080p representation only (not corrupted with 480p)
+  assert.ok(env.downloadedBlobs[0].size > 800 && env.downloadedBlobs[0].size < 1300);
+});

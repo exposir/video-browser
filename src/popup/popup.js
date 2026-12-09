@@ -4,11 +4,13 @@ const DEFAULT_SETTINGS = {
   autoSave: false,
   autoMuxFmp4: true,
   showFloatingPanel: true,
+  maxMemoryMB: 512,
 };
 
 const floatingPanelToggle = document.getElementById('floatingPanelToggle');
 const autoSaveToggle = document.getElementById('autoSaveToggle');
 const autoMuxToggle = document.getElementById('autoMuxToggle');
+const maxMemorySelect = document.getElementById('maxMemorySelect');
 const clearBtn = document.getElementById('clearBtn');
 const sessionListEl = document.getElementById('sessionList');
 
@@ -43,7 +45,7 @@ function renderSessions(sessions) {
   if (!sessions || sessions.length === 0) {
     const empty = document.createElement('div');
     empty.className = 'empty';
-    empty.textContent = '当前页面暂未检测到正在播放的视频流。播放视频后将自动捕获缓冲数据。';
+    empty.textContent = '当前页面暂未检测到正在播放的视频流。播放视频后将自动缓冲并显示右下角悬浮面板。';
     sessionListEl.appendChild(empty);
     return;
   }
@@ -61,45 +63,27 @@ function renderSessions(sessions) {
     const meta = document.createElement('div');
     meta.className = 'meta';
 
-    const typePill = document.createElement('span');
-    typePill.className = 'pill';
-    typePill.textContent = s.type === 'mse' ? 'MSE 流' : '直链视频';
-    meta.appendChild(typePill);
+    const addPill = (text, cls = '') => {
+      const p = document.createElement('span');
+      p.className = `pill${cls ? ' ' + cls : ''}`;
+      p.textContent = text;
+      meta.appendChild(p);
+    };
 
-    if (s.totalBytes > 0) {
-      const sizePill = document.createElement('span');
-      sizePill.className = 'pill';
-      sizePill.textContent = formatBytes(s.totalBytes);
-      meta.appendChild(sizePill);
-    }
-
-    if (s.duration > 0) {
-      const durPill = document.createElement('span');
-      durPill.className = 'pill';
-      durPill.textContent = formatDuration(s.duration);
-      meta.appendChild(durPill);
-    }
-
+    addPill(s.type === 'mse' ? 'MSE 单源' : '直链视频');
+    if (s.totalBytes > 0) addPill(formatBytes(s.totalBytes));
+    if (s.duration > 0) addPill(formatDuration(s.duration));
     if (s.tracks && s.tracks.length > 0) {
       const kinds = [...new Set(s.tracks.filter((t) => t.totalBytes > 0).map((t) => t.kind))];
-      if (kinds.length > 0) {
-        const trackPill = document.createElement('span');
-        trackPill.className = 'pill';
-        trackPill.textContent = kinds.join(' + ');
-        meta.appendChild(trackPill);
-      }
+      if (kinds.length > 0) addPill(kinds.join(' + '));
     }
 
     if (s.drmProtected) {
-      const drmPill = document.createElement('span');
-      drmPill.className = 'pill drm';
-      drmPill.textContent = 'DRM 受保护 · 跳过';
-      meta.appendChild(drmPill);
+      addPill('DRM 受保护 · 跳过', 'drm');
+    } else if (s.memoryCapped) {
+      addPill('已达内存上限', 'drm');
     } else if (s.saved) {
-      const savedPill = document.createElement('span');
-      savedPill.className = 'pill saved';
-      savedPill.textContent = '已保存';
-      meta.appendChild(savedPill);
+      addPill('已保存', 'saved');
     }
 
     card.appendChild(meta);
@@ -120,14 +104,12 @@ function renderSessions(sessions) {
       const statusText = document.createElement('span');
       statusText.style.fontSize = '11px';
       statusText.style.color = '#94a3b8';
-      statusText.textContent = s.ended
-        ? '已播放完成'
-        : `已缓冲 ${pct}%`;
+      statusText.textContent = s.ended ? '已播放完成' : `已缓冲 ${pct}%`;
       actions.appendChild(statusText);
 
       const btn = document.createElement('button');
       btn.className = 'save-btn';
-      btn.textContent = s.saving ? '保存中...' : s.saved ? '再次保存' : '立即保存';
+      btn.textContent = s.saving ? '保存中...' : s.saved ? '再次保存' : '保存到本地';
       btn.disabled = Boolean(s.saving);
       btn.addEventListener('click', () => {
         if (activeTabId == null) return;
@@ -139,7 +121,6 @@ function renderSessions(sessions) {
         );
       });
       actions.appendChild(btn);
-
       card.appendChild(actions);
     }
 
@@ -152,6 +133,7 @@ function loadSettings() {
     floatingPanelToggle.checked = Boolean(items.showFloatingPanel);
     autoSaveToggle.checked = Boolean(items.autoSave);
     autoMuxToggle.checked = Boolean(items.autoMuxFmp4);
+    maxMemorySelect.value = String(items.maxMemoryMB || 512);
   });
 }
 
@@ -165,6 +147,10 @@ autoSaveToggle.addEventListener('change', () => {
 
 autoMuxToggle.addEventListener('change', () => {
   chrome.storage.local.set({ autoMuxFmp4: autoMuxToggle.checked });
+});
+
+maxMemorySelect.addEventListener('change', () => {
+  chrome.storage.local.set({ maxMemoryMB: Number(maxMemorySelect.value) || 512 });
 });
 
 clearBtn.addEventListener('click', () => {

@@ -1,9 +1,12 @@
 /**
- * Video Browser — In-Page Floating Interactive Panel (Shadow DOM, top frame only).
+ * Video Browser — Production In-Page Floating Interactive Panel (Shadow DOM, top frame only).
  *
- * Shows a sleek, non-intrusive frosted-glass pill when video streams are captured,
- * letting the user inspect buffered progress and trigger downloads on demand
- * instead of blindly auto-downloading.
+ * Features:
+ * - Frosted-glass pill + expandable card list isolated inside Shadow DOM.
+ * - Fullscreen auto-hide (never interrupts fullscreen playback).
+ * - Draggable pill with viewport clamping and persisted position.
+ * - Inline editable filename per video before saving.
+ * - Live toast feedback, memory-cap indicator, DRM notice, and Escape-to-collapse.
  */
 (function initFloatingPanel() {
   'use strict';
@@ -16,11 +19,17 @@
   let shadow = null;
   let expanded = false;
   let dismissed = false;
+  let isFullscreen = false;
+  let toastMessage = '';
+  let toastTimer = null;
+  const draftFilenames = new Map(); // sessionId -> edited filename
+
   let currentSessions = [];
   let currentSettings = {
     autoSave: false,
     autoMuxFmp4: true,
     showFloatingPanel: true,
+    panelPosition: null,
   };
   let callbacks = {
     onSave: () => {},
@@ -51,6 +60,35 @@
     return h > 0 ? `${h}:${mm}:${ss}` : `${mm}:${ss}`;
   }
 
+  function clampPosition(right, bottom) {
+    const maxR = Math.max(16, window.innerWidth - 220);
+    const maxB = Math.max(16, window.innerHeight - 64);
+    return {
+      right: Math.min(Math.max(12, Math.round(right)), maxR),
+      bottom: Math.min(Math.max(12, Math.round(bottom)), maxB),
+    };
+  }
+
+  function applyHostPosition() {
+    if (!hostEl) return;
+    const pos = currentSettings.panelPosition
+      ? clampPosition(currentSettings.panelPosition.right, currentSettings.panelPosition.bottom)
+      : { right: 20, bottom: 20 };
+    hostEl.style.right = `${pos.right}px`;
+    hostEl.style.bottom = `${pos.bottom}px`;
+  }
+
+  function showToast(msg) {
+    toastMessage = msg;
+    if (toastTimer) clearTimeout(toastTimer);
+    render();
+    toastTimer = setTimeout(() => {
+      toastMessage = '';
+      toastTimer = null;
+      render();
+    }, 2600);
+  }
+
   const STYLES = `
     :host {
       all: initial;
@@ -76,17 +114,29 @@
       gap: 10px;
     }
 
+    .toast {
+      background: rgba(15, 23, 42, 0.92);
+      border: 1px solid rgba(74, 222, 128, 0.35);
+      color: #86efac;
+      font-size: 12px;
+      font-weight: 500;
+      padding: 7px 12px;
+      border-radius: 10px;
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+      animation: vbFadeUp 0.16s ease-out;
+    }
+
     .panel {
-      width: 348px;
-      max-height: 440px;
+      width: 364px;
+      max-height: 460px;
       display: flex;
       flex-direction: column;
-      background: rgba(15, 23, 42, 0.88);
-      backdrop-filter: blur(18px) saturate(160%);
-      -webkit-backdrop-filter: blur(18px) saturate(160%);
+      background: rgba(15, 23, 42, 0.9);
+      backdrop-filter: blur(20px) saturate(160%);
+      -webkit-backdrop-filter: blur(20px) saturate(160%);
       border: 1px solid rgba(148, 163, 184, 0.22);
       border-radius: 16px;
-      box-shadow: 0 20px 50px rgba(0, 0, 0, 0.45), 0 0 0 1px rgba(255, 255, 255, 0.05) inset;
+      box-shadow: 0 22px 54px rgba(0, 0, 0, 0.48), 0 0 0 1px rgba(255, 255, 255, 0.05) inset;
       overflow: hidden;
       animation: vbFadeUp 0.18s ease-out;
     }
@@ -156,7 +206,7 @@
     }
 
     .card {
-      background: rgba(30, 41, 59, 0.72);
+      background: rgba(30, 41, 59, 0.74);
       border: 1px solid rgba(148, 163, 184, 0.16);
       border-radius: 12px;
       padding: 11px 12px;
@@ -165,23 +215,24 @@
       gap: 8px;
     }
 
-    .card-top {
-      display: flex;
-      align-items: flex-start;
-      justify-content: space-between;
-      gap: 8px;
+    .name-input {
+      width: 100%;
+      background: rgba(15, 23, 42, 0.55);
+      border: 1px solid rgba(148, 163, 184, 0.22);
+      border-radius: 7px;
+      color: #f8fafc;
+      font-family: inherit;
+      font-size: 12.5px;
+      font-weight: 600;
+      padding: 5px 8px;
+      outline: none;
+      user-select: text;
+      transition: border-color 0.15s;
     }
 
-    .card-title {
-      font-size: 13px;
-      font-weight: 600;
-      color: #f8fafc;
-      line-height: 1.35;
-      display: -webkit-box;
-      -webkit-line-clamp: 2;
-      -webkit-box-orient: vertical;
-      overflow: hidden;
-      word-break: break-word;
+    .name-input:focus {
+      border-color: #60a5fa;
+      background: rgba(15, 23, 42, 0.85);
     }
 
     .meta {
@@ -204,7 +255,7 @@
       color: #4ade80;
     }
 
-    .tag.drm {
+    .tag.warn {
       background: rgba(245, 158, 11, 0.18);
       color: #fbbf24;
     }
@@ -252,15 +303,12 @@
       cursor: pointer;
       box-shadow: 0 2px 10px rgba(37, 99, 235, 0.35);
       transition: transform 0.12s, filter 0.15s;
+      white-space: nowrap;
     }
 
     .primary-btn:hover:not(:disabled) {
       filter: brightness(1.08);
       transform: translateY(-0.5px);
-    }
-
-    .primary-btn:active:not(:disabled) {
-      transform: translateY(0);
     }
 
     .primary-btn.saved {
@@ -297,24 +345,27 @@
       cursor: pointer;
     }
 
-    /* Compact floating pill */
     .pill {
       display: flex;
       align-items: center;
       gap: 9px;
       padding: 7px 10px 7px 11px;
-      background: rgba(15, 23, 42, 0.86);
-      backdrop-filter: blur(16px) saturate(160%);
-      -webkit-backdrop-filter: blur(16px) saturate(160%);
+      background: rgba(15, 23, 42, 0.88);
+      backdrop-filter: blur(18px) saturate(160%);
+      -webkit-backdrop-filter: blur(18px) saturate(160%);
       border: 1px solid rgba(148, 163, 184, 0.24);
       border-radius: 999px;
-      box-shadow: 0 10px 30px rgba(0, 0, 0, 0.38);
-      cursor: pointer;
-      transition: transform 0.15s ease, border-color 0.15s ease;
+      box-shadow: 0 10px 30px rgba(0, 0, 0, 0.4);
+      cursor: grab;
+      transition: border-color 0.15s ease;
+      touch-action: none;
+    }
+
+    .pill:active {
+      cursor: grabbing;
     }
 
     .pill:hover {
-      transform: translateY(-1px);
       border-color: rgba(96, 165, 250, 0.55);
     }
 
@@ -397,6 +448,7 @@
     shadow.appendChild(style);
     shadow.appendChild(wrap);
     document.documentElement.appendChild(hostEl);
+    applyHostPosition();
     return true;
   }
 
@@ -408,11 +460,69 @@
     shadow = null;
   }
 
+  function attachDrag(pill) {
+    let dragging = false;
+    let moved = false;
+    let startX = 0;
+    let startY = 0;
+    let startRight = 20;
+    let startBottom = 20;
+
+    pill.addEventListener('pointerdown', (e) => {
+      if (e.target.closest('button')) return;
+      dragging = true;
+      moved = false;
+      startX = e.clientX;
+      startY = e.clientY;
+      startRight = parseInt(hostEl.style.right || '20', 10) || 20;
+      startBottom = parseInt(hostEl.style.bottom || '20', 10) || 20;
+      pill.setPointerCapture(e.pointerId);
+    });
+
+    pill.addEventListener('pointermove', (e) => {
+      if (!dragging) return;
+      const dx = e.clientX - startX;
+      const dy = e.clientY - startY;
+      if (Math.abs(dx) > 4 || Math.abs(dy) > 4) moved = true;
+      if (!moved) return;
+      const pos = clampPosition(startRight - dx, startBottom - dy);
+      hostEl.style.right = `${pos.right}px`;
+      hostEl.style.bottom = `${pos.bottom}px`;
+    });
+
+    const endDrag = (e) => {
+      if (!dragging) return;
+      dragging = false;
+      try {
+        pill.releasePointerCapture(e.pointerId);
+      } catch (_err) {
+        // Ignore if capture already released
+      }
+      if (moved) {
+        const pos = clampPosition(
+          parseInt(hostEl.style.right || '20', 10) || 20,
+          parseInt(hostEl.style.bottom || '20', 10) || 20
+        );
+        currentSettings.panelPosition = pos;
+        callbacks.onToggleSetting('panelPosition', pos);
+        // Suppress click toggle right after drag
+        pill.dataset.justDragged = '1';
+        setTimeout(() => {
+          delete pill.dataset.justDragged;
+        }, 80);
+      }
+    };
+
+    pill.addEventListener('pointerup', endDrag);
+    pill.addEventListener('pointercancel', endDrag);
+  }
+
   function render() {
     const capturable = currentSessions.filter((s) => !s.drmProtected);
     const shouldShow =
       currentSettings.showFloatingPanel &&
       !dismissed &&
+      !isFullscreen &&
       capturable.length > 0;
 
     if (!shouldShow) {
@@ -421,14 +531,28 @@
     }
 
     if (!ensureHost()) return;
+    applyHostPosition();
+
+    // Avoid blowing away an actively focused filename input during background progress ticks
+    const activeEl = shadow.activeElement;
+    if (activeEl && activeEl.classList && activeEl.classList.contains('name-input')) {
+      return;
+    }
+
     const wrap = shadow.querySelector('.wrap');
     wrap.textContent = '';
+
+    if (toastMessage) {
+      const toast = document.createElement('div');
+      toast.className = 'toast';
+      toast.textContent = toastMessage;
+      wrap.appendChild(toast);
+    }
 
     const primary = capturable[0];
     const pct = Math.min(100, Math.round((primary.bufferedRatio || 0) * 100));
     const isReady = primary.ended || pct >= 98;
 
-    // Expanded interactive panel
     if (expanded) {
       const panel = document.createElement('div');
       panel.className = 'panel';
@@ -456,6 +580,7 @@
       clearBtn.textContent = '清空';
       clearBtn.addEventListener('click', (e) => {
         e.stopPropagation();
+        draftFilenames.clear();
         callbacks.onClear();
       });
 
@@ -480,14 +605,30 @@
         const card = document.createElement('div');
         card.className = 'card';
 
-        const cardTop = document.createElement('div');
-        cardTop.className = 'card-top';
-        const cTitle = document.createElement('div');
-        cTitle.className = 'card-title';
-        cTitle.textContent = s.title || '未命名视频';
-        cTitle.title = s.title || '';
-        cardTop.appendChild(cTitle);
-        card.appendChild(cardTop);
+        const nameInput = document.createElement('input');
+        nameInput.className = 'name-input';
+        nameInput.type = 'text';
+        nameInput.setAttribute('data-role', 'filename-input');
+        nameInput.setAttribute('data-session-id', s.id);
+        nameInput.value = draftFilenames.has(s.id)
+          ? draftFilenames.get(s.id)
+          : (s.title || '未命名视频');
+        nameInput.placeholder = '输入保存文件名';
+        nameInput.disabled = Boolean(s.drmProtected);
+        nameInput.addEventListener('input', () => {
+          draftFilenames.set(s.id, nameInput.value);
+        });
+        nameInput.addEventListener('keydown', (e) => {
+          e.stopPropagation();
+          if (e.key === 'Enter' && !s.drmProtected) {
+            const customFilename = (draftFilenames.get(s.id) || nameInput.value).trim();
+            callbacks.onSave(s.id, { customFilename });
+            showToast(`正在保存：${customFilename || s.title}`);
+          } else if (e.key === 'Escape') {
+            nameInput.blur();
+          }
+        });
+        card.appendChild(nameInput);
 
         const meta = document.createElement('div');
         meta.className = 'meta';
@@ -507,7 +648,9 @@
           if (kinds.length > 0) addTag(kinds.join(' + '));
         }
         if (s.drmProtected) {
-          addTag('DRM 受保护 · 跳过', 'drm');
+          addTag('DRM 受保护 · 跳过', 'warn');
+        } else if (s.memoryCapped) {
+          addTag('已达内存上限', 'warn');
         } else if (s.saved) {
           addTag('已保存', 'ready');
         }
@@ -528,11 +671,13 @@
 
           const status = document.createElement('span');
           status.className = 'status';
-          status.textContent = s.ended
-            ? '播放完成 · 可保存'
-            : spct >= 98
-              ? '已完整缓存'
-              : `已缓冲 ${spct}%`;
+          status.textContent = s.memoryCapped
+            ? '已停止继续缓冲 · 可保存当前片段'
+            : s.ended
+              ? '播放完成 · 可保存'
+              : spct >= 98
+                ? '已完整缓存'
+                : `已缓冲 ${spct}%`;
           foot.appendChild(status);
 
           const saveBtn = document.createElement('button');
@@ -547,7 +692,9 @@
               : '保存到本地';
           saveBtn.addEventListener('click', (e) => {
             e.stopPropagation();
-            callbacks.onSave(s.id);
+            const customFilename = (draftFilenames.get(s.id) || nameInput.value || '').trim();
+            callbacks.onSave(s.id, { customFilename });
+            showToast(`已开始保存：${customFilename || s.title}`);
           });
           foot.appendChild(saveBtn);
           card.appendChild(foot);
@@ -575,7 +722,7 @@
       autoLabel.appendChild(autoText);
 
       const hint = document.createElement('span');
-      hint.textContent = '单源零重复请求';
+      hint.textContent = '单源零重复请求 · 可拖拽胶囊';
 
       footer.appendChild(autoLabel);
       footer.appendChild(hint);
@@ -584,14 +731,15 @@
       wrap.appendChild(panel);
     }
 
-    // Compact floating pill (always visible at bottom-right)
     const pill = document.createElement('div');
     pill.className = 'pill';
     pill.setAttribute('data-action', 'toggle-panel');
     pill.addEventListener('click', () => {
+      if (pill.dataset.justDragged === '1') return;
       expanded = !expanded;
       render();
     });
+    attachDrag(pill);
 
     const dot = document.createElement('span');
     dot.className = `pill-dot${isReady || primary.saved ? ' ready' : ''}`;
@@ -626,7 +774,9 @@
     quickBtn.textContent = primary.saving ? '保存中' : primary.saved ? '已保存' : '下载';
     quickBtn.addEventListener('click', (e) => {
       e.stopPropagation();
-      callbacks.onSave(primary.id);
+      const customFilename = (draftFilenames.get(primary.id) || '').trim();
+      callbacks.onSave(primary.id, { customFilename: customFilename || undefined });
+      showToast(`已开始保存：${customFilename || primary.title}`);
     });
     pill.appendChild(quickBtn);
 
@@ -645,13 +795,31 @@
     wrap.appendChild(pill);
   }
 
+  // Fullscreen auto-hide & restore
+  function onFullscreenChange() {
+    isFullscreen = Boolean(document.fullscreenElement || document.webkitFullscreenElement);
+    render();
+  }
+  document.addEventListener('fullscreenchange', onFullscreenChange);
+  document.addEventListener('webkitfullscreenchange', onFullscreenChange);
+
+  // Keep dragged pill inside viewport on resize
+  window.addEventListener('resize', () => applyHostPosition());
+
+  // Escape collapses expanded panel
+  window.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && expanded) {
+      expanded = false;
+      render();
+    }
+  });
+
   window.__VB_PANEL__ = {
     configure(cbs) {
       callbacks = { ...callbacks, ...cbs };
     },
     update(sessions, settings) {
       if (Array.isArray(sessions)) {
-        // Re-appear if a brand new video session arrives after dismissal
         if (dismissed && sessions.length > currentSessions.length) {
           dismissed = false;
         }
