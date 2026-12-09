@@ -1,0 +1,40 @@
+import * as esbuild from 'esbuild';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const root = path.resolve(__dirname, '..');
+
+await esbuild.build({
+  entryPoints: [path.join(root, 'src/ui/floating-panel-entry.jsx')],
+  bundle: true,
+  minify: true,
+  format: 'iife',
+  target: ['chrome114'],
+  jsxFactory: 'h',
+  jsxFragment: 'Fragment',
+  inject: [],
+  loader: { '.css': 'text' },
+  outfile: path.join(root, 'src/content/floating-panel.js'),
+});
+
+await esbuild.build({
+  entryPoints: [path.join(root, 'src/ui/popup-entry.jsx')],
+  bundle: true,
+  minify: true,
+  format: 'iife',
+  target: ['chrome114'],
+  jsxFactory: 'h',
+  jsxFragment: 'Fragment',
+  outfile: path.join(root, 'src/popup/popup.js'),
+});
+
+fs.copyFileSync(
+  path.join(root, 'src/ui/styles/popup.css'),
+  path.join(root, 'src/popup/popup.css')
+);
+
+const fpSize = fs.statSync(path.join(root, 'src/content/floating-panel.js')).size;
+const popSize = fs.statSync(path.join(root, 'src/popup/popup.js')).size;
+console.log(`Built UI bundles: floating-panel.js (${fpSize} B), popup.js (${popSize} B)`);

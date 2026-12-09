@@ -7,46 +7,7 @@
   <link rel="stylesheet" href="popup.css" />
 </head>
 <body>
-  <header class="header">
-    <div class="brand">
-      <span class="dot"></span>
-      <h1>Video Browser</h1>
-      <span class="ver">v1.0</span>
-    </div>
-    <button id="clearBtn" class="ghost-btn" title="清空当前页记录">清空</button>
-  </header>
-
-  <section class="settings">
-    <label class="toggle-row">
-      <span>页面悬浮交互面板</span>
-      <input type="checkbox" id="floatingPanelToggle" checked />
-    </label>
-    <label class="toggle-row">
-      <span>缓存完或看完自动保存（默认手动）</span>
-      <input type="checkbox" id="autoSaveToggle" />
-    </label>
-    <label class="toggle-row">
-      <span>fMP4 音视频自动合并（单文件）</span>
-      <input type="checkbox" id="autoMuxToggle" checked />
-    </label>
-    <label class="toggle-row">
-      <span>单标签页缓冲内存上限</span>
-      <select id="maxMemorySelect" class="select-input">
-        <option value="256">256 MB</option>
-        <option value="512" selected>512 MB</option>
-        <option value="1024">1024 MB</option>
-      </select>
-    </label>
-  </section>
-
-  <main id="sessionList" class="session-list">
-    <div class="empty">当前页面暂未检测到正在播放的视频流</div>
-  </main>
-
-  <footer class="footer">
-    <span>单源零重复请求 · 不支持 DRM 加密流</span>
-  </footer>
-
+  <div id="app"></div>
   <script src="popup.js"></script>
 </body>
 </html>

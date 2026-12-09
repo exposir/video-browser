@@ -81,9 +81,10 @@ try {
         };
       });
 
-      const msePanelInfo = await page.evaluate(() => {
+      const msePanelInfo = await page.evaluate(async () => {
         const shadow = document.getElementById("video-browser-floating-root").shadowRoot;
         shadow.querySelector('[data-action="toggle-panel"]').click();
+        await new Promise((r) => setTimeout(r, 80));
         const input = shadow.querySelector('[data-role="filename-input"]');
         const originalName = input.value;
         input.value = "Custom_E2E_Video";
@@ -104,9 +105,10 @@ try {
       }, undefined, { timeout: 12000 });
       await page.waitForTimeout(500);
 
-      const iframeSaved = await page.evaluate(() => {
+      const iframeSaved = await page.evaluate(async () => {
         const shadow = document.getElementById("video-browser-floating-root").shadowRoot;
         shadow.querySelector('[data-action="toggle-panel"]').click();
+        await new Promise((r) => setTimeout(r, 80));
         const input = shadow.querySelector('[data-role="filename-input"]');
         input.value = "VB_E2E_IFRAME_SAVED";
         input.dispatchEvent(new Event("input", { bubbles: true }));
