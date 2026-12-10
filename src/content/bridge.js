@@ -19,6 +19,34 @@
   let latestSettings = { ...DEFAULT_SETTINGS };
   let latestSessions = [];
 
+
+  function isContextValid() {
+    try {
+      return Boolean(typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.id);
+    } catch (_err) {
+      return false;
+    }
+  }
+
+  function safeSendMessage(msg, cb) {
+    if (!isContextValid()) return;
+    try {
+      chrome.runtime.sendMessage(msg, (resp) => {
+        try {
+          if (chrome.runtime && chrome.runtime.lastError) {
+            if (cb) cb(null, chrome.runtime.lastError);
+            return;
+          }
+          if (cb) cb(resp, null);
+        } catch (_e) {
+          // Ignore invalidated context
+        }
+      });
+    } catch (_err) {
+      // Extension was reloaded; old tab content script exits silently
+    }
+  }
+
   function postToMain(type, payload) {
     window.postMessage({ source: MSG_FROM_BRIDGE, type, payload }, '*');
   }
@@ -35,10 +63,7 @@
     if (frameId === 0) {
       postToMain(type, { sessionId, ...extra });
     } else {
-      chrome.runtime.sendMessage(
-        { type: `ROUTE_${type}`, sessionId, frameId, ...extra },
-        () => void chrome.runtime.lastError
-      );
+      safeSendMessage({ type: `ROUTE_${type}`, sessionId, frameId, ...extra });
     }
   }
 
@@ -64,24 +89,26 @@
         }),
       onCancelQueue: (sessionId) => routeSessionAction('CANCEL_QUEUE', sessionId),
       onClear: () => {
-        chrome.runtime.sendMessage({ type: 'ROUTE_CLEAR_SESSIONS' }, () => {
-          void chrome.runtime.lastError;
-        });
+        safeSendMessage({ type: 'ROUTE_CLEAR_SESSIONS' });
         postToMain('CLEAR_SESSIONS');
       },
       onToggleSetting: (key, val) => {
-        chrome.storage.local.set({ [key]: val });
+        if (!isContextValid()) return;
+        try { chrome.storage.local.set({ [key]: val }); } catch (_e) {}
       },
     });
   }
 
   function pushSettings() {
-    chrome.storage.local.get(DEFAULT_SETTINGS, (items) => {
-      if (chrome.runtime.lastError) return;
-      latestSettings = { ...DEFAULT_SETTINGS, ...items };
-      postToMain('SETTINGS_UPDATE', latestSettings);
-      syncPanel();
-    });
+    if (!isContextValid()) return;
+    try {
+      chrome.storage.local.get(DEFAULT_SETTINGS, (items) => {
+        if (!isContextValid() || chrome.runtime.lastError) return;
+        latestSettings = { ...DEFAULT_SETTINGS, ...items };
+        postToMain('SETTINGS_UPDATE', latestSettings);
+        syncPanel();
+      });
+    } catch (_e) {}
   }
 
   pushSettings();
@@ -109,24 +136,20 @@
         ].sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
         syncPanel();
       }
-      chrome.runtime.sendMessage(
-        {
-          type: 'TAB_SESSIONS_UPDATE',
-          isTopFrame: window === window.top,
-          frameUrl: location.href,
-          sessions: localSessions,
-        },
-        () => void chrome.runtime.lastError
-      );
+      safeSendMessage({
+        type: 'TAB_SESSIONS_UPDATE',
+        isTopFrame: window === window.top,
+        frameUrl: location.href,
+        sessions: localSessions,
+      });
     } else if (type === 'DOWNLOAD_BLOB_URL') {
-      chrome.runtime.sendMessage(
+      safeSendMessage(
         {
           type: 'DOWNLOAD_URL',
           url: payload.url,
           filename: payload.filename,
         },
-        (resp) => {
-          const err = chrome.runtime.lastError;
+        (resp, err) => {
           postToMain('DOWNLOAD_RESULT', {
             requestId: payload.requestId,
             ok: !err && Boolean(resp && resp.ok),
@@ -135,33 +158,24 @@
         }
       );
     } else if (type === 'START_OFFLINE_TAB') {
-      chrome.runtime.sendMessage(
-        {
-          type: 'START_OFFLINE_TAB',
-          pageUrl: payload.pageUrl,
-          title: payload.title,
-          sessionId: payload.sessionId,
-        },
-        () => void chrome.runtime.lastError
-      );
+      safeSendMessage({
+        type: 'START_OFFLINE_TAB',
+        pageUrl: payload.pageUrl,
+        title: payload.title,
+        sessionId: payload.sessionId,
+      });
     } else if (type === 'OFFLINE_DOWNLOAD_URLS') {
-      chrome.runtime.sendMessage(
-        {
-          type: 'OFFLINE_DOWNLOAD_URLS',
-          title: payload.title,
-          items: payload.items,
-        },
-        () => void chrome.runtime.lastError
-      );
+      safeSendMessage({
+        type: 'OFFLINE_DOWNLOAD_URLS',
+        title: payload.title,
+        items: payload.items,
+      });
     } else if (type === 'DOWNLOAD_URL') {
-      chrome.runtime.sendMessage(
-        {
-          type: 'DOWNLOAD_URL',
-          url: payload.url,
-          filename: payload.filename,
-        },
-        () => void chrome.runtime.lastError
-      );
+      safeSendMessage({
+        type: 'DOWNLOAD_URL',
+        url: payload.url,
+        filename: payload.filename,
+      });
     }
   });
 

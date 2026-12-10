@@ -1,4 +1,4 @@
-import { h } from 'preact';
+import { h, Fragment } from 'preact';
 import { formatBytes } from '../utils/format.js';
 import { PlayIcon, TrashIcon, CheckIcon, CloseIcon } from './Icons.jsx';
 import { VideoCard } from './VideoCard.jsx';
