@@ -40,11 +40,23 @@ function pushMergedToTopFrame(tabId, merged) {
   );
 }
 
+
+function safeSetBadge(tabId, text, color) {
+  try {
+    chrome.action.setBadgeText({ tabId, text }, () => void chrome.runtime.lastError);
+    if (color) {
+      chrome.action.setBadgeBackgroundColor({ tabId, color }, () => void chrome.runtime.lastError);
+    }
+  } catch (_err) {
+    // Ignore closed tab errors
+  }
+}
+
 function updateBadge(tabId) {
   const sessions = getMergedSessions(tabId);
   const capturable = sessions.filter((s) => !s.drmProtected);
   if (capturable.length === 0) {
-    chrome.action.setBadgeText({ tabId, text: '' });
+    safeSetBadge(tabId, '');
     return;
   }
 
@@ -53,17 +65,13 @@ function updateBadge(tabId) {
   const anyQueued = capturable.some((s) => s.queuedForSave);
 
   if (anyDownloading) {
-    chrome.action.setBadgeText({ tabId, text: '⬇' });
-    chrome.action.setBadgeBackgroundColor({ tabId, color: '#0284c7' });
+    safeSetBadge(tabId, '⬇', '#0284c7');
   } else if (anyComplete) {
-    chrome.action.setBadgeText({ tabId, text: '✓' });
-    chrome.action.setBadgeBackgroundColor({ tabId, color: '#16a34a' });
+    safeSetBadge(tabId, '✓', '#16a34a');
   } else if (anyQueued) {
-    chrome.action.setBadgeText({ tabId, text: '⏳' });
-    chrome.action.setBadgeBackgroundColor({ tabId, color: '#d97706' });
+    safeSetBadge(tabId, '⏳', '#d97706');
   } else {
-    chrome.action.setBadgeText({ tabId, text: String(capturable.length) });
-    chrome.action.setBadgeBackgroundColor({ tabId, color: '#2563eb' });
+    safeSetBadge(tabId, String(capturable.length), '#2563eb');
   }
 }
 
@@ -387,7 +395,7 @@ chrome.tabs.onRemoved.addListener((tabId) => {
 chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
   if (changeInfo.status === 'loading') {
     tabFrames.delete(tabId);
-    chrome.action.setBadgeText({ tabId, text: '' });
+    safeSetBadge(tabId, '');
   } else if (changeInfo.status === 'complete' && offlineJobs.has(tabId)) {
     const job = offlineJobs.get(tabId);
     if (job && !job.armed) {

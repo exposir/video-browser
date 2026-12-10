@@ -14,50 +14,82 @@ const store = createVideoBrowserStore(DEFAULT_SETTINGS);
 const needsReload = signal(false);
 const offlineJobs = signal([]);
 let activeTabId = null;
+let pollTimer = null;
 
-function refreshSessions() {
-  chrome.runtime.sendMessage({ type: 'GET_TAB_SESSIONS', tabId: activeTabId }, (resp) => {
-    if (chrome.runtime.lastError) return;
-    store.setSessions((resp && resp.sessions) || []);
-    offlineJobs.value = (resp && resp.offlineJobs) || [];
-  });
+function isContextValid() {
+  try {
+    return Boolean(typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.id);
+  } catch (_e) {
+    return false;
+  }
 }
 
-chrome.storage.local.get(DEFAULT_SETTINGS, (items) => {
-  if (!chrome.runtime.lastError) store.setSettings(items);
-});
-
-chrome.storage.onChanged.addListener((_changes, area) => {
-  if (area !== 'local') return;
-  chrome.storage.local.get(DEFAULT_SETTINGS, (items) => {
-    if (!chrome.runtime.lastError) store.setSettings(items);
-  });
-});
-
-chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
-  const tab = tabs && tabs[0];
-  if (tab && tab.id != null) {
-    activeTabId = tab.id;
-    chrome.tabs.sendMessage(activeTabId, { type: 'REQUEST_STATE' }, () => {
-      if (chrome.runtime.lastError) {
-        needsReload.value = true;
-      } else {
-        needsReload.value = false;
-      }
-    });
+function refreshSessions() {
+  if (!isContextValid()) {
+    if (pollTimer) clearInterval(pollTimer);
+    return;
   }
-  refreshSessions();
-  setInterval(refreshSessions, 1000);
+  try {
+    chrome.runtime.sendMessage({ type: 'GET_TAB_SESSIONS', tabId: activeTabId }, (resp) => {
+      if (!isContextValid() || chrome.runtime.lastError) return;
+      store.setSessions((resp && resp.sessions) || []);
+      offlineJobs.value = (resp && resp.offlineJobs) || [];
+    });
+  } catch (_e) {
+    if (pollTimer) clearInterval(pollTimer);
+  }
+}
+
+if (isContextValid()) {
+  try {
+    chrome.storage.local.get(DEFAULT_SETTINGS, (items) => {
+      if (isContextValid() && !chrome.runtime.lastError) store.setSettings(items);
+    });
+    chrome.storage.onChanged.addListener((_changes, area) => {
+      if (!isContextValid() || area !== 'local') return;
+      try {
+        chrome.storage.local.get(DEFAULT_SETTINGS, (items) => {
+          if (isContextValid() && !chrome.runtime.lastError) store.setSettings(items);
+        });
+      } catch (_e) {}
+    });
+    chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
+      if (!isContextValid() || chrome.runtime.lastError) return;
+      const tab = tabs && tabs[0];
+      if (tab && tab.id != null) {
+        activeTabId = tab.id;
+        const isWebPage = typeof tab.url === 'string' && /^https?:\/\//i.test(tab.url);
+        if (isWebPage) {
+          try {
+            chrome.tabs.sendMessage(activeTabId, { type: 'REQUEST_STATE' }, () => {
+              if (!isContextValid()) return;
+              needsReload.value = Boolean(chrome.runtime.lastError);
+            });
+          } catch (_e) {
+            needsReload.value = true;
+          }
+        }
+      }
+      refreshSessions();
+      pollTimer = setInterval(refreshSessions, 1000);
+    });
+  } catch (_e) {}
+}
+
+window.addEventListener('unload', () => {
+  if (pollTimer) clearInterval(pollTimer);
 });
 
 function sendToSessionFrame(sessionId, payload) {
-  if (activeTabId == null) return;
+  if (!isContextValid() || activeTabId == null) return;
   const s = store.sessions.value.find((item) => item.id === sessionId);
   const frameId = s && typeof s.frameId === 'number' ? s.frameId : 0;
-  chrome.tabs.sendMessage(activeTabId, payload, { frameId }, () => {
-    void chrome.runtime.lastError;
-    setTimeout(refreshSessions, 150);
-  });
+  try {
+    chrome.tabs.sendMessage(activeTabId, payload, { frameId }, () => {
+      void chrome.runtime.lastError;
+      setTimeout(refreshSessions, 150);
+    });
+  } catch (_e) {}
 }
 
 const actions = {
@@ -90,16 +122,22 @@ const actions = {
     });
   },
   onCancelOfflineJob(tabId) {
-    chrome.runtime.sendMessage({ type: 'CANCEL_OFFLINE_JOB', tabId }, () => {
-      void chrome.runtime.lastError;
-      refreshSessions();
-    });
+    if (!isContextValid()) return;
+    try {
+      chrome.runtime.sendMessage({ type: 'CANCEL_OFFLINE_JOB', tabId }, () => {
+        void chrome.runtime.lastError;
+        refreshSessions();
+      });
+    } catch (_e) {}
   },
   onClearOfflineJobs() {
-    chrome.runtime.sendMessage({ type: 'CLEAR_COMPLETED_OFFLINE_JOBS' }, () => {
-      void chrome.runtime.lastError;
-      refreshSessions();
-    });
+    if (!isContextValid()) return;
+    try {
+      chrome.runtime.sendMessage({ type: 'CLEAR_COMPLETED_OFFLINE_JOBS' }, () => {
+        void chrome.runtime.lastError;
+        refreshSessions();
+      });
+    } catch (_e) {}
   },
   onQueueSave(sessionId, opts = {}) {
     sendToSessionFrame(sessionId, {
@@ -115,19 +153,26 @@ const actions = {
     });
   },
   onClear() {
-    if (activeTabId == null) return;
-    chrome.tabs.sendMessage(activeTabId, { type: 'CLEAR_SESSIONS' }, () => {
-      void chrome.runtime.lastError;
-      refreshSessions();
-    });
+    if (!isContextValid() || activeTabId == null) return;
+    try {
+      chrome.tabs.sendMessage(activeTabId, { type: 'CLEAR_SESSIONS' }, () => {
+        void chrome.runtime.lastError;
+        refreshSessions();
+      });
+    } catch (_e) {}
   },
   onToggleSetting(key, val) {
     store.setSettings({ [key]: val });
-    chrome.storage.local.set({ [key]: val });
+    if (!isContextValid()) return;
+    try {
+      chrome.storage.local.set({ [key]: val });
+    } catch (_e) {}
   },
   onReloadTab() {
-    if (activeTabId == null) return;
-    chrome.tabs.reload(activeTabId, {}, () => window.close());
+    if (!isContextValid() || activeTabId == null) return;
+    try {
+      chrome.tabs.reload(activeTabId, {}, () => window.close());
+    } catch (_e) {}
   },
 };
 

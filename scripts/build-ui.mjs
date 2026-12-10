@@ -12,8 +12,8 @@ await esbuild.build({
   minify: true,
   format: 'iife',
   target: ['chrome114'],
-  jsxFactory: 'h',
-  jsxFragment: 'Fragment',
+  jsx: 'automatic',
+  jsxImportSource: 'preact',
   inject: [],
   loader: { '.css': 'text' },
   outfile: path.join(root, 'src/content/floating-panel.js'),
@@ -25,8 +25,8 @@ await esbuild.build({
   minify: true,
   format: 'iife',
   target: ['chrome114'],
-  jsxFactory: 'h',
-  jsxFragment: 'Fragment',
+  jsx: 'automatic',
+  jsxImportSource: 'preact',
   outfile: path.join(root, 'src/popup/popup.js'),
 });
 

@@ -113,13 +113,21 @@
 
   pushSettings();
 
-  chrome.storage.onChanged.addListener((_changes, areaName) => {
-    if (areaName !== 'local') return;
-    pushSettings();
-  });
+  if (isContextValid() && chrome.storage && chrome.storage.onChanged) {
+    try {
+      chrome.storage.onChanged.addListener((_changes, areaName) => {
+        if (!isContextValid() || areaName !== 'local') return;
+        pushSettings();
+      });
+    } catch (_e) {}
+  }
 
-  // Relay MAIN -> background & top-frame panel
-  window.addEventListener('message', (event) => {
+  // Relay MAIN -> background & top-frame panel (auto-detaches if extension reloads)
+  function onMainMessage(event) {
+    if (!isContextValid()) {
+      window.removeEventListener('message', onMainMessage);
+      return;
+    }
     if (event.source !== window || !event.data) return;
     if (event.data.source !== MSG_FROM_MAIN) return;
 
@@ -177,10 +185,13 @@
         filename: payload.filename,
       });
     }
-  });
+  }
+  window.addEventListener('message', onMainMessage);
 
   // Relay popup/background -> MAIN & top-frame panel
+  if (isContextValid() && chrome.runtime && chrome.runtime.onMessage) {
   chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
+    if (!isContextValid()) return;
     if (!msg || !msg.type) return;
     if (msg.type === 'MERGED_SESSIONS_PUSH' && window === window.top) {
       latestSessions = Array.isArray(msg.sessions) ? msg.sessions : [];
@@ -230,4 +241,5 @@
       sendResponse({ ok: true });
     }
   });
+  }
 })();
