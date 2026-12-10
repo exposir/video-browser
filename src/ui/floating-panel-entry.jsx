@@ -15,6 +15,8 @@ import panelStyles from './styles/floating-panel.css';
 
   let actions = {
     onSave: () => {},
+    onFastDownload: () => {},
+    onCancelDownload: () => {},
     onQueueSave: () => {},
     onCancelQueue: () => {},
     onClear: () => {},
@@ -64,6 +66,8 @@ import panelStyles from './styles/floating-panel.css';
         store={store}
         actions={{
           onSave: (id, opts) => actions.onSave(id, opts),
+          onFastDownload: (id, opts) => actions.onFastDownload(id, opts),
+          onCancelDownload: (id) => actions.onCancelDownload(id),
           onQueueSave: (id, opts) => actions.onQueueSave(id, opts),
           onCancelQueue: (id) => actions.onCancelQueue(id),
           onClear: () => actions.onClear(),

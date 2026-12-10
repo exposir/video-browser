@@ -67,6 +67,19 @@ const actions = {
       partial: Boolean(opts.partial),
     });
   },
+  onFastDownload(sessionId, opts = {}) {
+    sendToSessionFrame(sessionId, {
+      type: 'FAST_DOWNLOAD',
+      sessionId,
+      customFilename: opts.customFilename,
+    });
+  },
+  onCancelDownload(sessionId) {
+    sendToSessionFrame(sessionId, {
+      type: 'CANCEL_DOWNLOAD',
+      sessionId,
+    });
+  },
   onQueueSave(sessionId, opts = {}) {
     sendToSessionFrame(sessionId, {
       type: 'QUEUE_SAVE',

@@ -354,3 +354,17 @@ body {
   background: linear-gradient(135deg, #d97706, #b45309);
   box-shadow: 0 2px 12px rgba(217, 119, 6, 0.34);
 }
+
+.vb-tag.is-boost {
+  background: rgba(6, 182, 212, 0.18);
+  color: #22d3ee;
+}
+
+.vb-bar-fill.is-downloading {
+  background: linear-gradient(90deg, #0284c7, #38bdf8);
+}
+
+.vb-primary-btn.is-downloading {
+  background: linear-gradient(135deg, #475569, #334155);
+  box-shadow: none;
+}

@@ -108,6 +108,8 @@ export function PopupApp({ store, actions, needsReload }) {
               filenameValue={store.getEffectiveName(s)}
               onFilenameChange={(id, val) => store.setDraftName(id, val)}
               onSave={(id, opts) => actions.onSave(id, opts)}
+              onFastDownload={(id, opts) => actions.onFastDownload(id, opts)}
+              onCancelDownload={(id) => actions.onCancelDownload(id)}
               onQueueSave={(id, opts) => actions.onQueueSave(id, opts)}
               onCancelQueue={(id) => actions.onCancelQueue(id)}
               editable

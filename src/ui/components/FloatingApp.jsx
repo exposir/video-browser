@@ -37,18 +37,32 @@ export function FloatingApp({ store, actions, onDragEnd }) {
 
   const ratio = primary.bufferedRatio || 0;
   const pct = Math.min(100, Math.round(ratio * 100));
+  const isDownloading = Boolean(primary.downloading);
+  const dlPct = Math.min(100, Math.round((primary.downloadRatio || 0) * 100));
   const isReady = Boolean(
     primary.type === 'direct' || primary.ended || ratio >= 0.985 || primary.memoryCapped
   );
-  const isQueued = Boolean(primary.queuedForSave && !isReady);
+  const canFast = Boolean(primary.canFastDownload && !primary.memoryCapped);
+  const isQueued = Boolean(primary.queuedForSave && !isReady && !isDownloading);
   const isSavedComplete = Boolean(primary.savedComplete);
-  const sizeStr = primary.totalBytes > 0 ? formatBytes(primary.totalBytes) : '直链视频';
+  const displayBytes = primary.knownTotalBytes || primary.totalBytes || 0;
+  const sizeStr = displayBytes > 0 ? formatBytes(displayBytes) : '直链视频';
 
   const handleSaveWithToast = (sessionId, opts = {}) => {
     const target = store.sessions.value.find((s) => s.id === sessionId);
     const name = opts.customFilename || (target ? store.getEffectiveName(target) : '视频');
     actions.onSave(sessionId, opts);
     store.showToast(opts.partial ? `已导出片段：${name}` : `已触发保存：${name}`);
+  };
+
+  const handleFastDownloadWithToast = (sessionId, opts = {}) => {
+    actions.onFastDownload(sessionId, opts);
+    store.showToast('正在全速下载并加速播放缓冲...');
+  };
+
+  const handleCancelDownloadWithToast = (sessionId) => {
+    actions.onCancelDownload(sessionId);
+    store.showToast('已取消下载（已下数据继续加速播放）');
   };
 
   const handleQueueWithToast = (sessionId, opts = {}) => {
@@ -179,6 +193,8 @@ export function FloatingApp({ store, actions, onDragEnd }) {
                 filenameValue={store.getEffectiveName(s)}
                 onFilenameChange={(id, val) => store.setDraftName(id, val)}
                 onSave={handleSaveWithToast}
+                onFastDownload={handleFastDownloadWithToast}
+                onCancelDownload={handleCancelDownloadWithToast}
                 onQueueSave={handleQueueWithToast}
                 onCancelQueue={handleCancelQueueWithToast}
                 editable
@@ -213,7 +229,7 @@ export function FloatingApp({ store, actions, onDragEnd }) {
         onPointerCancel={onPointerUp}
       >
         <ProgressRing
-          percent={primary.type === 'direct' ? 100 : pct}
+          percent={isDownloading ? dlPct : primary.type === 'direct' ? 100 : pct}
           ready={isReady}
           saved={isSavedComplete}
           queued={isQueued}
@@ -222,39 +238,49 @@ export function FloatingApp({ store, actions, onDragEnd }) {
 
         <div class="vb-pill-text">
           <span class="vb-pill-main">
-            {isSavedComplete
-              ? '已完整保存'
-              : isQueued
-                ? `已预约 · 缓冲 ${pct}%`
-                : isReady
-                  ? '视频已就绪'
-                  : `正在缓冲 ${pct}%`}
+            {isDownloading
+              ? `全速下载 ${dlPct}%`
+              : isSavedComplete
+                ? '已完整保存'
+                : isQueued
+                  ? `已预约 · 缓冲 ${pct}%`
+                  : isReady
+                    ? '视频已就绪'
+                    : `正在缓冲 ${pct}%`}
           </span>
           <span class="vb-pill-sub">
-            {capturable.length > 1 ? `${sizeStr} · 共 ${capturable.length} 个` : sizeStr}
+            {primary.cacheHits > 0
+              ? `⚡ 加速 ×${primary.cacheHits} · ${sizeStr}`
+              : capturable.length > 1
+                ? `${sizeStr} · 共 ${capturable.length} 个`
+                : sizeStr}
           </span>
         </div>
 
         <button
           type="button"
-          class={`vb-pill-dl ${isSavedComplete ? 'is-saved' : isQueued ? 'is-queued' : ''}`}
+          class={`vb-pill-dl ${isDownloading ? 'is-downloading' : isSavedComplete ? 'is-saved' : isQueued ? 'is-queued' : ''}`}
           data-action="quick-save"
           disabled={Boolean(primary.saving)}
           onClick={(e) => {
             e.stopPropagation();
             const customFilename = (store.draftNames.value[primary.id] || '').trim() || undefined;
-            if (!isReady) {
-              if (isQueued) {
-                handleCancelQueueWithToast(primary.id);
-              } else {
-                handleQueueWithToast(primary.id, { customFilename });
-              }
-            } else {
+            if (isDownloading) {
+              handleCancelDownloadWithToast(primary.id);
+            } else if (isReady) {
               handleSaveWithToast(primary.id, { customFilename });
+            } else if (canFast) {
+              handleFastDownloadWithToast(primary.id, { customFilename });
+            } else if (isQueued) {
+              handleCancelQueueWithToast(primary.id);
+            } else {
+              handleQueueWithToast(primary.id, { customFilename });
             }
           }}
         >
-          {isReady ? (
+          {isDownloading ? (
+            <CloseIcon size={11} />
+          ) : isReady || canFast ? (
             isSavedComplete ? <CheckIcon size={12} /> : <DownloadIcon size={12} />
           ) : (
             <ClockIcon size={12} />
@@ -262,13 +288,17 @@ export function FloatingApp({ store, actions, onDragEnd }) {
           <span>
             {primary.saving
               ? '保存中'
-              : isReady
-                ? isSavedComplete
-                  ? '已保存'
-                  : '保存'
-                : isQueued
-                  ? '已预约'
-                  : '缓存完保存'}
+              : isDownloading
+                ? '取消'
+                : isReady
+                  ? isSavedComplete
+                    ? '已保存'
+                    : '保存'
+                  : canFast
+                    ? '立即下载'
+                    : isQueued
+                      ? '已预约'
+                      : '缓存完保存'}
           </span>
         </button>
 

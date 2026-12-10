@@ -49,6 +49,11 @@
           customFilename: opts.customFilename,
           partial: Boolean(opts.partial),
         }),
+      onFastDownload: (sessionId, opts = {}) =>
+        routeSessionAction('FAST_DOWNLOAD', sessionId, {
+          customFilename: opts.customFilename,
+        }),
+      onCancelDownload: (sessionId) => routeSessionAction('CANCEL_DOWNLOAD', sessionId),
       onQueueSave: (sessionId, opts = {}) =>
         routeSessionAction('QUEUE_SAVE', sessionId, {
           customFilename: opts.customFilename,
@@ -150,6 +155,15 @@
         customFilename: msg.customFilename,
         partial: Boolean(msg.partial),
       });
+      sendResponse({ ok: true });
+    } else if (msg.type === 'FAST_DOWNLOAD') {
+      postToMain('FAST_DOWNLOAD', {
+        sessionId: msg.sessionId,
+        customFilename: msg.customFilename,
+      });
+      sendResponse({ ok: true });
+    } else if (msg.type === 'CANCEL_DOWNLOAD') {
+      postToMain('CANCEL_DOWNLOAD', { sessionId: msg.sessionId });
       sendResponse({ ok: true });
     } else if (msg.type === 'QUEUE_SAVE') {
       postToMain('QUEUE_SAVE', {

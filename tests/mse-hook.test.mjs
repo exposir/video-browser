@@ -132,15 +132,14 @@ function createBrowserEnv({ title = 'Test Video: Demo/Clip', fetchImpl = null } 
     }
   }
 
-  const MockURL = {
-    createObjectURL(obj) {
-      const url = `blob:https://example.test/${++blobSeq}`;
-      blobRegistry.set(url, obj);
-      return url;
-    },
-    revokeObjectURL(url) {
-      blobRegistry.delete(url);
-    },
+  class MockURL extends URL {}
+  MockURL.createObjectURL = function (obj) {
+    const url = `blob:https://example.test/${++blobSeq}`;
+    blobRegistry.set(url, obj);
+    return url;
+  };
+  MockURL.revokeObjectURL = function (url) {
+    blobRegistry.delete(url);
   };
 
   const anchorHost = {
@@ -193,6 +192,10 @@ function createBrowserEnv({ title = 'Test Video: Demo/Clip', fetchImpl = null } 
     Blob,
     Uint8Array,
     ArrayBuffer,
+    Headers,
+    Response,
+    AbortController,
+    DOMException,
     console,
     setTimeout: (fn, ms) => {
       const t = setTimeout(fn, ms);
@@ -227,8 +230,10 @@ function createBrowserEnv({ title = 'Test Video: Demo/Clip', fetchImpl = null } 
 
   const ctx = vm.createContext(mockWindow);
   const muxerCode = fs.readFileSync(path.join(rootDir, 'src/injected/fmp4-muxer.js'), 'utf8');
+  const rangeCode = fs.readFileSync(path.join(rootDir, 'src/injected/range-downloader.js'), 'utf8');
   const hookCode = fs.readFileSync(path.join(rootDir, 'src/injected/mse-hook.js'), 'utf8');
   vm.runInContext(muxerCode, ctx, { filename: 'fmp4-muxer.js' });
+  vm.runInContext(rangeCode, ctx, { filename: 'range-downloader.js' });
   vm.runInContext(hookCode, ctx, { filename: 'mse-hook.js' });
   const vmWindow = vm.runInContext('window', ctx);
 
@@ -614,4 +619,94 @@ test('QUEUE_SAVE arms auto-save while buffering, CANCEL_QUEUE disarms, and parti
   sessions = env.getLatestSessions();
   assert.equal(sessions[0].queuedForSave, false);
   assert.equal(sessions[0].savedComplete, true);
+});
+
+test('FAST_DOWNLOAD pulls remaining ranges immediately at 25% buffered and serves player future fetches from RAM (0 extra network calls)', async () => {
+  const fullVideo = fmp4.concatBytes([
+    makeInitSegment(1, 90000),
+    makeFragment(1, 0, 1200),
+    makeFragment(1, 90000, 1200),
+    makeFragment(1, 180000, 1200),
+  ]);
+  const totalLen = fullVideo.length;
+  const firstQuarterEnd = Math.floor(totalLen / 4) - 1;
+  const networkCalls = [];
+
+  const env = createBrowserEnv({
+    title: 'Accelerated Stream',
+    fetchImpl: async (url, opts = {}) => {
+      const rangeHdr = opts.headers && (opts.headers.Range || opts.headers.range);
+      const m = rangeHdr.match(/bytes=(\d+)-(\d+)/);
+      const s = Number(m[1]);
+      const e = Math.min(Number(m[2]), totalLen - 1);
+      networkCalls.push([s, e]);
+      const slice = fullVideo.subarray(s, e + 1);
+      return new Response(slice, {
+        status: 206,
+        headers: {
+          'Content-Type': 'video/mp4',
+          'Content-Range': `bytes ${s}-${e}/${totalLen}`,
+          'Content-Length': String(slice.length),
+        },
+      });
+    },
+  });
+
+  // 1. Player starts playing and fetches only the first 25%
+  const ms = new env.window.MediaSource();
+  const blobUrl = env.window.URL.createObjectURL(ms);
+  const video = new env.window.HTMLMediaElement();
+  video.src = blobUrl;
+  video.currentSrc = blobUrl;
+  video.duration = 60;
+  env.videos.push(video);
+
+  const vBuf = ms.addSourceBuffer('video/mp4; codecs="avc1.64001f"');
+  const firstResp = await env.window.fetch('https://cdn.example.test/stream.m4s', {
+    headers: { Range: `bytes=0-${firstQuarterEnd}` },
+  });
+  const firstBytes = new Uint8Array(await firstResp.arrayBuffer());
+  vBuf.appendBuffer(firstBytes);
+  video.setBuffered([[0, 15]]);
+  video.dispatchEvent('progress');
+  await new Promise((r) => setTimeout(r, 20));
+
+  assert.equal(networkCalls.length, 1);
+
+  env.sendBridgeMessage('REQUEST_STATE');
+  let sessions = env.getLatestSessions();
+  assert.equal(sessions.length, 1);
+  assert.equal(sessions[0].canFastDownload, true);
+
+  // 2. User clicks "立即下载" while only at 25% buffered!
+  env.sendBridgeMessage('FAST_DOWNLOAD', {
+    sessionId: sessions[0].id,
+    customFilename: 'Instant_Full_Video',
+  });
+  await new Promise((r) => setTimeout(r, 50));
+
+  // Complete file immediately saved to disk!
+  assert.equal(env.downloadedBlobs.length, 1);
+  assert.equal(env.downloadedBlobs[0].filename, 'Instant_Full_Video.mp4');
+  assert.equal(env.downloadedBlobs[0].size, totalLen);
+
+  // Network should ONLY have fetched [0..firstQuarterEnd] + [firstQuarterEnd+1..totalLen-1] (zero duplicate!)
+  assert.equal(networkCalls.length, 2);
+  assert.equal(networkCalls[1][0], firstQuarterEnd + 1);
+  assert.equal(networkCalls[1][1], totalLen - 1);
+
+  // 3. Player continues watching and requests the next chunk -> served from RAM at 0ms with ZERO extra network calls!
+  const nextResp = await env.window.fetch('https://cdn.example.test/stream.m4s', {
+    headers: { Range: `bytes=${firstQuarterEnd + 1}-${totalLen - 1}` },
+  });
+  assert.equal(nextResp.status, 206);
+  const nextBytes = new Uint8Array(await nextResp.arrayBuffer());
+  assert.deepEqual(nextBytes, fullVideo.subarray(firstQuarterEnd + 1));
+  // Still only 2 total network calls!
+  assert.equal(networkCalls.length, 2);
+
+  env.sendBridgeMessage('REQUEST_STATE');
+  sessions = env.getLatestSessions();
+  assert.equal(sessions[0].savedComplete, true);
+  assert.equal(sessions[0].cacheHits, 1);
 });
