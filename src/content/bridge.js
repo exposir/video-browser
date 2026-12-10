@@ -12,7 +12,7 @@
     autoMuxFmp4: true,
     showFloatingPanel: true,
     minSizeBytes: 32 * 1024,
-    maxMemoryMB: 512,
+    maxMemoryMB: 0,
     panelPosition: null,
   };
 

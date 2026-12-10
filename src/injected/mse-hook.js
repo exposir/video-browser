@@ -24,7 +24,7 @@
     autoSave: false,
     autoMuxFmp4: true,
     minSizeBytes: 32 * 1024,
-    maxMemoryMB: 512,
+    maxMemoryMB: 0,
   };
 
   let sessionSeq = 0;
@@ -48,8 +48,9 @@
   }
 
   function getMaxMemoryBytes() {
-    if (settings.maxMemoryMB === 0) return Infinity;
-    const mb = Number(settings.maxMemoryMB) || 1024;
+    if (settings.maxMemoryMB === 0 || settings.maxMemoryMB == null) return Infinity;
+    const mb = Number(settings.maxMemoryMB);
+    if (!Number.isFinite(mb) || mb <= 0) return Infinity;
     return Math.max(64, mb) * 1024 * 1024;
   }
 

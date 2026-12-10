@@ -10,7 +10,7 @@ export function createVideoBrowserStore(initialSettings = {}) {
     autoSave: false,
     autoMuxFmp4: true,
     showFloatingPanel: true,
-    maxMemoryMB: 512,
+    maxMemoryMB: 0,
     panelPosition: null,
     ...initialSettings,
   });

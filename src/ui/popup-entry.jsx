@@ -7,7 +7,7 @@ const DEFAULT_SETTINGS = {
   autoSave: false,
   autoMuxFmp4: true,
   showFloatingPanel: true,
-  maxMemoryMB: 512,
+  maxMemoryMB: 0,
 };
 
 const store = createVideoBrowserStore(DEFAULT_SETTINGS);
