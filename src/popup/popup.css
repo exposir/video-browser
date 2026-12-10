@@ -368,3 +368,20 @@ body {
   background: linear-gradient(135deg, #475569, #334155);
   box-shadow: none;
 }
+
+.vb-ghost-btn.is-queued-ghost {
+  background: rgba(217, 119, 6, 0.2);
+  border-color: rgba(245, 158, 11, 0.45);
+  color: #fbbf24;
+}
+
+.vb-ghost-btn {
+  gap: 4px;
+}
+
+.vb-primary-btn.is-unsupported {
+  background: rgba(71, 85, 105, 0.45);
+  color: #94a3b8;
+  box-shadow: none;
+  cursor: not-allowed;
+}

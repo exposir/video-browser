@@ -223,8 +223,9 @@
       endOfStreamCalled: false,
       duration: 0,
       bufferedRatio: 0,
-      queuedForSave: false,
+      queuedForSave: Boolean(settings.autoSave),
       queuedFilename: null,
+      autoSaveOptOut: false,
       downloading: false,
       downloadRatio: 0,
       downloadSpeedBps: 0,
@@ -259,8 +260,9 @@
       endOfStreamCalled: false,
       duration: Number.isFinite(videoEl.duration) ? videoEl.duration : 0,
       bufferedRatio: 0,
-      queuedForSave: false,
+      queuedForSave: Boolean(settings.autoSave),
       queuedFilename: null,
+      autoSaveOptOut: false,
       downloading: false,
       downloadRatio: 0,
       downloadSpeedBps: 0,
@@ -397,12 +399,20 @@
   }
 
   // --- Byte-Range Stream Matching & Local Cache Serve-Back ---
-  function isLikelyMediaUrl(urlStr, contentType) {
+  function isLikelyMediaUrl(urlStr, contentType, bytes) {
     const ct = (contentType || '').toLowerCase();
+    if (ct.includes('yt-ump') || ct.includes('protobuf') || ct.includes('json') || ct.includes('text/')) {
+      return false;
+    }
     if (ct.startsWith('video/') || ct.startsWith('audio/')) return true;
     const u = (urlStr || '').toLowerCase();
-    if (u.includes('videoplayback') && !u.includes('sabr=1')) return true;
+    if (u.includes('sabr=1') || u.includes('ump=1')) return false;
+    if (u.includes('videoplayback')) return true;
     if (/\.(m4s|mp4|webm|m4a|m4v)(\?|$)/i.test(u)) return true;
+    if (bytes && bytes.length >= 8) {
+      if (FMP4 && FMP4.isIsoBmff(bytes)) return true;
+      if (bytes[0] === 0x1a && bytes[1] === 0x45 && bytes[2] === 0xdf && bytes[3] === 0xa3) return true;
+    }
     return false;
   }
 
@@ -463,7 +473,7 @@
     for (const s of sessions.values()) {
       if (s.drmProtected && s.pageUrl === location.href) return;
     }
-    if (!isLikelyMediaUrl(url, contentType)) return;
+    if (!isLikelyMediaUrl(url, contentType, bytes)) return;
 
     const parsed = RANGE.parseQueryRange(url);
     if (!parsed) return;
@@ -630,7 +640,7 @@
                 const ct = resp.headers ? resp.headers.get('content-type') || '' : '';
                 const cr = resp.headers ? resp.headers.get('content-range') || '' : '';
                 const cl = resp.headers ? resp.headers.get('content-length') || '' : '';
-                if (!isLikelyMediaUrl(url, ct)) return;
+                if (!isLikelyMediaUrl(url, ct) && !cr) return;
                 if (!cr && !parsed.range && !cl) return;
                 if (typeof resp.clone !== 'function') return;
                 resp
@@ -845,7 +855,7 @@
   }
 
   function maybeAutoSave(session, trigger) {
-    if (!settings.autoSave || session.drmProtected || session.savedComplete || session.saving || session.downloading) {
+    if (!settings.autoSave || session.autoSaveOptOut || session.drmProtected || session.savedComplete || session.saving || session.downloading) {
       return;
     }
     if (session.type === 'mse') {
@@ -1516,7 +1526,16 @@
 
     const { type, payload } = event.data;
     if (type === 'SETTINGS_UPDATE' && payload) {
-      if (typeof payload.autoSave === 'boolean') settings.autoSave = payload.autoSave;
+      if (typeof payload.autoSave === 'boolean') {
+        settings.autoSave = payload.autoSave;
+        for (const s of sessions.values()) {
+          if (!s.drmProtected && !s.savedComplete && !s.downloading) {
+            if (settings.autoSave && !s.autoSaveOptOut) s.queuedForSave = true;
+            if (!settings.autoSave && s.queuedForSave && !s.queuedFilename) s.queuedForSave = false;
+          }
+        }
+        scheduleStateBroadcast();
+      }
       if (typeof payload.autoMuxFmp4 === 'boolean') settings.autoMuxFmp4 = payload.autoMuxFmp4;
       if (typeof payload.minSizeBytes === 'number') settings.minSizeBytes = payload.minSizeBytes;
       if (typeof payload.maxMemoryMB === 'number') settings.maxMemoryMB = payload.maxMemoryMB;
@@ -1548,6 +1567,7 @@
           });
         } else {
           s.queuedForSave = true;
+          s.autoSaveOptOut = false;
           s.queuedFilename = payload.customFilename || null;
           broadcastState();
         }
@@ -1556,6 +1576,7 @@
       const s = sessions.get(payload.sessionId);
       if (s) {
         s.queuedForSave = false;
+        s.autoSaveOptOut = true;
         s.queuedFilename = null;
         broadcastState();
       }

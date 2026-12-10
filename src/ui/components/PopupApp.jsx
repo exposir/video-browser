@@ -45,7 +45,7 @@ export function PopupApp({ store, actions, needsReload }) {
         </label>
 
         <label class="vb-setting-row">
-          <span>全局缓存完自动保存</span>
+          <span>新视频默认缓存完保存</span>
           <span class="vb-switch-wrap">
             <input
               type="checkbox"

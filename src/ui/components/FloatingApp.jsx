@@ -211,7 +211,7 @@ export function FloatingApp({ store, actions, onDragEnd }) {
                 onChange={(e) => actions.onToggleSetting('autoSave', e.currentTarget.checked)}
               />
               <span class="vb-switch-track" />
-              <span>全局缓存完自动下载</span>
+              <span>新视频默认缓存完保存</span>
             </label>
             <span class="vb-foot-hint">单源零重复 · 拖拽胶囊</span>
           </div>
@@ -295,7 +295,7 @@ export function FloatingApp({ store, actions, onDragEnd }) {
                     ? '已保存'
                     : '保存'
                   : canFast
-                    ? '立即下载'
+                    ? '加速保存'
                     : isQueued
                       ? '已预约'
                       : '缓存完保存'}

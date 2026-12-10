@@ -25,7 +25,6 @@ export function VideoCard({
   const canFast = Boolean(session.canFastDownload && !session.memoryCapped);
   const isQueued = Boolean(session.queuedForSave && !isReady && !isDownloading);
   const isSavedComplete = Boolean(session.savedComplete);
-  const isPartialExported = Boolean(session.saved && !session.savedComplete);
   const ext = inferFileExt(session);
   const trackSummary = summarizeTracks(session);
   const displayBytes = session.knownTotalBytes || session.totalBytes || 0;
@@ -37,40 +36,38 @@ export function VideoCard({
     return (liveVal || session.title || '').trim();
   };
 
-  const handlePrimaryClick = (e) => {
+  const handleReadySave = (e) => {
     if (e) e.stopPropagation();
-    const customFilename = getFilename();
+    onSave(session.id, {
+      customFilename: getFilename(),
+      partial: Boolean(session.memoryCapped && !session.ended && ratio < 0.985),
+    });
+  };
+
+  const handleFastDownload = (e) => {
+    if (e) e.stopPropagation();
     if (isDownloading) {
       if (onCancelDownload) onCancelDownload(session.id);
-      return;
-    }
-    if (isReady) {
-      onSave(session.id, {
-        customFilename,
-        partial: Boolean(session.memoryCapped && !session.ended && ratio < 0.985),
-      });
-      return;
-    }
-    if (canFast && onFastDownload) {
-      onFastDownload(session.id, { customFilename });
-      return;
-    }
-    if (isQueued) {
-      if (onCancelQueue) onCancelQueue(session.id);
-    } else if (onQueueSave) {
-      onQueueSave(session.id, { customFilename });
+    } else if (canFast && onFastDownload) {
+      onFastDownload(session.id, { customFilename: getFilename() });
     }
   };
 
-  const handlePartialExport = (e) => {
+  const handleQueueToggle = (e) => {
     if (e) e.stopPropagation();
-    onSave(session.id, { customFilename: getFilename(), partial: true });
+    if (isQueued) {
+      if (onCancelQueue) onCancelQueue(session.id);
+    } else if (onQueueSave) {
+      onQueueSave(session.id, { customFilename: getFilename() });
+    }
   };
 
   const handleKeyDown = (e) => {
     e.stopPropagation();
     if (e.key === 'Enter' && !session.drmProtected) {
-      handlePrimaryClick();
+      if (isReady) handleReadySave();
+      else if (canFast) handleFastDownload();
+      else handleQueueToggle();
     } else if (e.key === 'Escape') {
       e.target.blur();
     }
@@ -79,48 +76,16 @@ export function VideoCard({
   const barPct = isDownloading ? dlPct : session.type === 'direct' ? 100 : pct;
 
   const statusText = isDownloading
-    ? `正在全速下载 ${dlPct}%${speedText}`
+    ? `加速下载 ${dlPct}%${speedText}`
     : session.memoryCapped
-      ? '已达内存上限 · 可导出当前片段'
+      ? '已达内存上限 · 可保存当前片段'
       : session.type === 'direct'
-        ? '直链就绪 · 立即下载'
-        : session.ended
-          ? '播放完成 · 可保存完整视频'
-          : ratio >= 0.985
-            ? '已完整缓存 · 可保存'
-            : canFast
-              ? `播放缓冲 ${pct}% · 点击立即全速下载`
-              : isQueued
-                ? `已预约 · 缓冲 ${pct}% 后自动保存`
-                : `正在缓冲 ${pct}%`;
-
-  const actionAttr = isDownloading
-    ? 'cancel-download'
-    : isReady
-      ? 'save-session'
-      : canFast
-        ? 'fast-download'
-        : isQueued
-          ? 'cancel-queue'
-          : 'queue-save';
-
-  const primaryLabel = session.saving
-    ? '合并保存中...'
-    : isDownloading
-      ? `取消 (${dlPct}%)`
-      : isReady
-        ? isSavedComplete
-          ? '已完整保存 · 再存'
-          : session.memoryCapped
-            ? '导出已缓冲片段'
-            : '保存完整视频'
-        : canFast
-          ? isSavedComplete
-            ? '已完整保存 · 再存'
-            : '立即下载'
+        ? '直链就绪'
+        : isReady
+          ? '已完整缓存'
           : isQueued
-            ? '已预约 · 取消'
-            : '缓存完自动保存';
+            ? `缓冲 ${pct}% · 完后自动存`
+            : `缓冲 ${pct}%`;
 
   return (
     <div class={`vb-card ${session.drmProtected ? 'is-drm' : ''}`}>
@@ -159,16 +124,10 @@ export function VideoCard({
           <span class="vb-tag is-warn">已达内存上限</span>
         )}
         {!session.drmProtected && session.cacheHits > 0 && (
-          <span class="vb-tag is-boost">⚡ 缓冲加速 ×{session.cacheHits}</span>
-        )}
-        {!session.drmProtected && isQueued && (
-          <span class="vb-tag is-warn">待缓存完自动保存</span>
+          <span class="vb-tag is-boost">⚡ 已加速播放 ×{session.cacheHits}</span>
         )}
         {!session.drmProtected && isSavedComplete && (
-          <span class="vb-tag is-ready">已完整保存</span>
-        )}
-        {!session.drmProtected && isPartialExported && (
-          <span class="vb-tag is-partial">已导出片段</span>
+          <span class="vb-tag is-ready">已保存</span>
         )}
       </div>
 
@@ -189,37 +148,70 @@ export function VideoCard({
             <span class="vb-status">{statusText}</span>
 
             <div class="vb-card-actions">
-              {!isReady && !canFast && !isDownloading && session.totalBytes > 0 && (
+              {isReady ? (
                 <button
                   type="button"
-                  class="vb-ghost-btn"
-                  data-action="save-partial"
+                  class={`vb-primary-btn ${isSavedComplete ? 'is-saved' : ''}`}
+                  data-action="save-session"
                   data-session-id={session.id}
                   disabled={Boolean(session.saving)}
-                  title="仅导出目前已缓冲的部分片段"
-                  onClick={handlePartialExport}
+                  onClick={handleReadySave}
                 >
-                  导出片段
+                  {isSavedComplete ? <CheckIcon size={13} /> : <DownloadIcon size={13} />}
+                  <span>
+                    {session.saving
+                      ? '保存中...'
+                      : isSavedComplete
+                        ? '已保存 · 再存'
+                        : '保存到本地'}
+                  </span>
                 </button>
-              )}
-
-              <button
-                type="button"
-                class={`vb-primary-btn ${isDownloading ? 'is-downloading' : isSavedComplete ? 'is-saved' : isQueued ? 'is-queued' : ''}`}
-                data-action={actionAttr}
-                data-session-id={session.id}
-                disabled={Boolean(session.saving)}
-                onClick={handlePrimaryClick}
-              >
-                {isDownloading ? (
+              ) : isDownloading ? (
+                <button
+                  type="button"
+                  class="vb-primary-btn is-downloading"
+                  data-action="cancel-download"
+                  data-session-id={session.id}
+                  onClick={handleFastDownload}
+                >
                   <CloseIcon size={12} />
-                ) : isReady || canFast ? (
-                  isSavedComplete ? <CheckIcon size={13} /> : <DownloadIcon size={13} />
-                ) : (
-                  <ClockIcon size={13} />
-                )}
-                <span>{primaryLabel}</span>
-              </button>
+                  <span>取消下载</span>
+                </button>
+              ) : (
+                <>
+                  {/* Mode 1: 缓存完保存 (passive, zero extra bandwidth) */}
+                  <button
+                    type="button"
+                    class={`vb-ghost-btn ${isQueued ? 'is-queued-ghost' : ''}`}
+                    data-action={isQueued ? 'cancel-queue' : 'queue-save'}
+                    data-session-id={session.id}
+                    disabled={Boolean(session.saving)}
+                    title="不抢占带宽，视频自然加载完后自动保存到本地"
+                    onClick={handleQueueToggle}
+                  >
+                    <ClockIcon size={12} />
+                    <span>{isQueued ? '已预约' : '缓存完保存'}</span>
+                  </button>
+
+                  {/* Mode 2: 立即加速保存 (active pull + RAM serve-back; explicitly disabled with reason if stream is SABR/opaque) */}
+                  <button
+                    type="button"
+                    class={`vb-primary-btn ${!canFast ? 'is-unsupported' : ''}`}
+                    data-action="fast-download"
+                    data-session-id={session.id}
+                    disabled={!canFast || Boolean(session.saving)}
+                    title={
+                      canFast
+                        ? '由插件立刻全速拉取完整视频并保存，同时用本地缓存加速播放'
+                        : '当前视频使用服务端私有推送流，无法主动拉取未加载区间，请使用「缓存完保存」'
+                    }
+                    onClick={handleFastDownload}
+                  >
+                    <DownloadIcon size={13} />
+                    <span>{canFast ? '加速保存' : '私有流'}</span>
+                  </button>
+                </>
+              )}
             </div>
           </div>
         </>
