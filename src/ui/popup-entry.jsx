@@ -1,4 +1,5 @@
 import { h, render } from 'preact';
+import { signal } from '@preact/signals';
 import { createVideoBrowserStore } from './store.js';
 import { PopupApp } from './components/PopupApp.jsx';
 
@@ -10,6 +11,7 @@ const DEFAULT_SETTINGS = {
 };
 
 const store = createVideoBrowserStore(DEFAULT_SETTINGS);
+const needsReload = signal(false);
 let activeTabId = null;
 
 function refreshSessions() {
@@ -36,7 +38,11 @@ chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
   if (!tab || tab.id == null) return;
   activeTabId = tab.id;
   chrome.tabs.sendMessage(activeTabId, { type: 'REQUEST_STATE' }, () => {
-    void chrome.runtime.lastError;
+    if (chrome.runtime.lastError) {
+      needsReload.value = true;
+    } else {
+      needsReload.value = false;
+    }
   });
   refreshSessions();
   setInterval(refreshSessions, 1000);
@@ -67,4 +73,8 @@ const actions = {
   },
 };
 
-render(<PopupApp store={store} actions={actions} />, document.getElementById('app'));
+actions.onReloadTab = () => {
+  if (activeTabId == null) return;
+  chrome.tabs.reload(activeTabId, {}, () => window.close());
+};
+render(<PopupApp store={store} actions={actions} needsReload={needsReload} />, document.getElementById('app'));

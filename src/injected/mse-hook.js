@@ -30,6 +30,7 @@
 
   let sessionSeq = 0;
   const msToSession = new WeakMap();
+  const sbToMeta = new WeakMap();
   const blobUrlToSession = new Map();
   const sessions = new Map();
   const directVideoToSession = new WeakMap();
@@ -313,7 +314,23 @@
         track.rawCount += 1;
       }
     } else {
-      track.isFmp4 = false;
+      if (track.isFmp4) {
+        // Streamed sub-box chunks (e.g. chunked mdat): preserve already-parsed init/fragments in rawChunks
+        const bestRep = getBestRepresentation(track);
+        if (bestRep) {
+          if (bestRep.initBytes) {
+            track.rawChunks.push(bestRep.initBytes);
+            track.rawBytes += bestRep.initBytes.length;
+          }
+          for (const f of bestRep.fragments) {
+            track.rawChunks.push(f.bytes);
+            track.rawBytes += f.bytes.length;
+          }
+          track.representations = [];
+          track.activeRep = null;
+        }
+        track.isFmp4 = false;
+      }
       track.rawChunks.push(bytes);
       track.rawBytes += bytes.length;
       track.rawCount += 1;
@@ -628,7 +645,7 @@
     URL.createObjectURL = function hookedCreateObjectURL(obj) {
       const url = origCreateObjectURL.apply(this, arguments);
       try {
-        if (typeof MediaSource !== 'undefined' && obj instanceof MediaSource) {
+        if ((typeof MediaSource !== 'undefined' && obj instanceof MediaSource) || (typeof ManagedMediaSource !== 'undefined' && obj instanceof ManagedMediaSource)) {
           const session = msToSession.get(obj) || createMseSession(obj);
           session.blobUrl = url;
           blobUrlToSession.set(url, session);
@@ -640,49 +657,88 @@
     };
   }
 
-  // --- Hook 2: MediaSource.prototype.addSourceBuffer & endOfStream ---
-  if (typeof MediaSource !== 'undefined' && MediaSource.prototype) {
-    const origAddSourceBuffer = MediaSource.prototype.addSourceBuffer;
-    MediaSource.prototype.addSourceBuffer = function hookedAddSourceBuffer(mimeType) {
-      const sb = origAddSourceBuffer.apply(this, arguments);
+  // --- Hook 2: SourceBuffer.prototype.appendBuffer (catches .call() & prototype invocations) ---
+  if (
+    typeof SourceBuffer !== 'undefined' &&
+    SourceBuffer.prototype &&
+    typeof SourceBuffer.prototype.appendBuffer === 'function'
+  ) {
+    const origProtoAppend = SourceBuffer.prototype.appendBuffer;
+    SourceBuffer.prototype.appendBuffer = function hookedProtoAppendBuffer(data) {
       try {
-        const session = msToSession.get(this) || createMseSession(this);
-        const track = createTrack(mimeType, sb);
-        session.tracks.push(track);
-
-        const origAppend = sb.appendBuffer;
-        sb.appendBuffer = function hookedAppendBuffer(data) {
-          try {
-            appendChunkToTrack(session, track, data);
-          } catch (err) {
-            console.warn('[Video Browser] capture chunk error:', err);
-          }
-          return origAppend.apply(this, arguments);
-        };
-      } catch (err) {
-        console.warn('[Video Browser] addSourceBuffer hook error:', err);
-      }
-      return sb;
-    };
-
-    const origEndOfStream = MediaSource.prototype.endOfStream;
-    MediaSource.prototype.endOfStream = function hookedEndOfStream() {
-      try {
-        const session = msToSession.get(this);
-        if (session) {
-          session.endOfStreamCalled = true;
-          updateVideoProgress(session);
-          if (session.bufferedRatio >= 0.95) {
-            maybeAutoSave(session, 'endOfStream');
-          }
-          scheduleStateBroadcast();
+        let meta = sbToMeta.get(this);
+        if (!meta) {
+          // Fallback: lazily attach to most recent MSE session if addSourceBuffer was bypassed
+          const latestMse = [...sessions.values()].reverse().find((s) => s.type === 'mse');
+          const session = latestMse || createMseSession({});
+          const track = createTrack('video/mp4', this);
+          session.tracks.push(track);
+          meta = { session, track };
+          sbToMeta.set(this, meta);
         }
-      } catch (_err) {
-        // Ignore
+        appendChunkToTrack(meta.session, meta.track, data);
+      } catch (err) {
+        console.warn('[Video Browser] capture chunk error:', err);
       }
-      return origEndOfStream.apply(this, arguments);
+      return origProtoAppend.apply(this, arguments);
     };
   }
+
+  // --- Hook 2b: MediaSource & ManagedMediaSource prototypes ---
+  function hookMediaSourceClass(MSClass) {
+    if (!MSClass || !MSClass.prototype) return;
+    const origAddSourceBuffer = MSClass.prototype.addSourceBuffer;
+    if (typeof origAddSourceBuffer === 'function') {
+      MSClass.prototype.addSourceBuffer = function hookedAddSourceBuffer(mimeType) {
+        const sb = origAddSourceBuffer.apply(this, arguments);
+        try {
+          const session = msToSession.get(this) || createMseSession(this);
+          const track = createTrack(mimeType, sb);
+          session.tracks.push(track);
+          sbToMeta.set(sb, { session, track });
+
+          // Also wrap own property if SourceBuffer.prototype wasn't available (e.g. mock env)
+          if (typeof SourceBuffer === 'undefined' && sb && typeof sb.appendBuffer === 'function') {
+            const origAppend = sb.appendBuffer;
+            sb.appendBuffer = function hookedAppendBuffer(data) {
+              try {
+                appendChunkToTrack(session, track, data);
+              } catch (err) {
+                console.warn('[Video Browser] capture chunk error:', err);
+              }
+              return origAppend.apply(this, arguments);
+            };
+          }
+        } catch (err) {
+          console.warn('[Video Browser] addSourceBuffer hook error:', err);
+        }
+        return sb;
+      };
+    }
+
+    const origEndOfStream = MSClass.prototype.endOfStream;
+    if (typeof origEndOfStream === 'function') {
+      MSClass.prototype.endOfStream = function hookedEndOfStream() {
+        try {
+          const session = msToSession.get(this);
+          if (session) {
+            session.endOfStreamCalled = true;
+            updateVideoProgress(session);
+            if (session.bufferedRatio >= 0.95) {
+              maybeAutoSave(session, 'endOfStream');
+            }
+            scheduleStateBroadcast();
+          }
+        } catch (_err) {
+          // Ignore
+        }
+        return origEndOfStream.apply(this, arguments);
+      };
+    }
+  }
+
+  if (typeof MediaSource !== 'undefined') hookMediaSourceClass(MediaSource);
+  if (typeof ManagedMediaSource !== 'undefined') hookMediaSourceClass(ManagedMediaSource);
 
   // --- Hook 3: HTMLMediaElement.prototype.setMediaKeys (DRM detection) ---
   if (

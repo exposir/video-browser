@@ -2,7 +2,7 @@ import { h } from 'preact';
 import { PlayIcon, TrashIcon } from './Icons.jsx';
 import { VideoCard } from './VideoCard.jsx';
 
-export function PopupApp({ store, actions }) {
+export function PopupApp({ store, actions, needsReload }) {
   const settings = store.settings.value;
   const sessions = store.sessions.value;
 
@@ -87,7 +87,16 @@ export function PopupApp({ store, actions }) {
       </section>
 
       <main class="vb-list">
-        {sessions.length === 0 ? (
+        {needsReload && needsReload.value ? (
+          <div class="vb-empty">
+            <div style="margin-bottom: 10px; color: #fbbf24;">
+              当前标签页是在安装或更新扩展前打开的，请刷新页面以启用单源视频捕获。
+            </div>
+            <button type="button" class="vb-primary-btn" onClick={() => actions.onReloadTab()}>
+              刷新当前页面
+            </button>
+          </div>
+        ) : sessions.length === 0 ? (
           <div class="vb-empty">
             当前页面暂未检测到正在播放的视频流。开始播放后将自动单源缓冲并在右下角弹出悬浮面板。
           </div>
