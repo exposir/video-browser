@@ -379,3 +379,91 @@ test('createBoxStreamParser reassembles misaligned sub-box chunks (YouTube SABR/
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('createBoxStreamParser handles 64-bit largesize (size===1) boxes split across chunks without crashing', () => {
+  const init = makeInitSegment(1, 90000);
+  const tfhdP = new Uint8Array(8);
+  new DataView(tfhdP.buffer).setUint32(4, 1, false);
+  const tfdtP = new Uint8Array(8);
+  new DataView(tfdtP.buffer).setUint32(4, 90000, false);
+  const traf = makeBox('traf', fmp4.concatBytes([makeBox('tfhd', tfhdP), makeBox('tfdt', tfdtP)]));
+  const moof = makeBox('moof', traf);
+
+  // Build an mdat with 64-bit largesize header (size === 1, headerLen === 16)
+  const payload = new Uint8Array(64).fill(0x5a);
+  const mdatLarge = new Uint8Array(16 + payload.length);
+  const dv = new DataView(mdatLarge.buffer);
+  dv.setUint32(0, 1, false);
+  mdatLarge.set([0x6d, 0x64, 0x61, 0x74], 4); // 'mdat'
+  dv.setUint32(8, 0, false);
+  dv.setUint32(12, mdatLarge.length, false);
+  mdatLarge.set(payload, 16);
+
+  const stream = fmp4.concatBytes([init, moof, mdatLarge]);
+  const parser = fmp4.createBoxStreamParser();
+  const inits = [];
+  const frags = [];
+
+  // Feed 7 bytes at a time so even the 16-byte largesize header is split across 3 pushes!
+  for (let off = 0; off < stream.length; off += 7) {
+    const res = parser.push(stream.subarray(off, Math.min(off + 7, stream.length)));
+    assert.equal(res.fallbackRaw, false);
+    inits.push(...res.initSegments);
+    frags.push(...res.fragments);
+  }
+
+  assert.equal(inits.length, 1);
+  assert.equal(frags.length, 1);
+  assert.equal(frags[0].decodeTime, 90000);
+  assert.equal(frags[0].bytes.length, moof.length + mdatLarge.length);
+  assert.equal(parser.getPendingBytes(), 0);
+});
+
+test('createBoxStreamParser preserves intervening free/emsg boxes between moof and mdat', () => {
+  const init = makeInitSegment(1, 90000);
+  const tfhdP = new Uint8Array(8);
+  new DataView(tfhdP.buffer).setUint32(4, 1, false);
+  const tfdtP = new Uint8Array(8);
+  new DataView(tfdtP.buffer).setUint32(4, 180000, false);
+  const traf = makeBox('traf', fmp4.concatBytes([makeBox('tfhd', tfhdP), makeBox('tfdt', tfdtP)]));
+  const moof = makeBox('moof', traf);
+  const freeBox = makeBox('free', new Uint8Array(24).fill(0xee));
+  const emsgBox = makeBox('emsg', new Uint8Array(16).fill(0xdd));
+  const mdat = makeBox('mdat', new Uint8Array(40).fill(0xaa));
+
+  const stream = fmp4.concatBytes([init, moof, freeBox, emsgBox, mdat]);
+  const parser = fmp4.createBoxStreamParser();
+  const frags = [];
+
+  for (let off = 0; off < stream.length; off += 19) {
+    const res = parser.push(stream.subarray(off, Math.min(off + 19, stream.length)));
+    assert.equal(res.fallbackRaw, false);
+    frags.push(...res.fragments);
+  }
+
+  assert.equal(frags.length, 1);
+  const boxTypes = fmp4.parseBoxes(frags[0].bytes).map((b) => b.type);
+  assert.deepEqual(boxTypes, ['moof', 'free', 'emsg', 'mdat']);
+  assert.equal(frags[0].bytes.length, moof.length + freeBox.length + emsgBox.length + mdat.length);
+});
+
+test('rewriteFragmentHeaders with newTrackId=null renumbers mfhd without altering tfhd track_ID', () => {
+  const mfhdP = new Uint8Array(8);
+  new DataView(mfhdP.buffer).setUint32(4, 99, false);
+  const tfhdP = new Uint8Array(8);
+  new DataView(tfhdP.buffer).setUint32(4, 7, false);
+  const traf = makeBox('traf', makeBox('tfhd', tfhdP));
+  const moof = makeBox('moof', fmp4.concatBytes([makeBox('mfhd', mfhdP), traf]));
+  const mdat = makeBox('mdat', new Uint8Array([1, 2, 3, 4]));
+  const frag = fmp4.concatBytes([moof, mdat]);
+
+  const rewritten = fmp4.rewriteFragmentHeaders(frag, null, 3);
+  const parsedMoof = fmp4.parseBoxes(rewritten)[0];
+  const children = fmp4.parseBoxes(rewritten, parsedMoof.start + 8, parsedMoof.end);
+  const mfhd = children.find((b) => b.type === 'mfhd');
+  const parsedTraf = children.find((b) => b.type === 'traf');
+  const tfhd = fmp4.parseBoxes(rewritten, parsedTraf.start + 8, parsedTraf.end)[0];
+
+  assert.equal(new DataView(rewritten.buffer, rewritten.byteOffset + mfhd.start + 12, 4).getUint32(0, false), 3);
+  assert.equal(new DataView(rewritten.buffer, rewritten.byteOffset + tfhd.start + 12, 4).getUint32(0, false), 7);
+});

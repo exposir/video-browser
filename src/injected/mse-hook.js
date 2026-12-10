@@ -16,6 +16,7 @@
   window.__VIDEO_BROWSER_HOOKED__ = true;
 
   const FMP4 = window.__VB_FMP4__;
+  const WEBM = window.__VB_WEBM__;
   const RANGE = window.__VB_RANGE__;
   const MSG_FROM_MAIN = 'video-browser-main';
   const MSG_FROM_BRIDGE = 'video-browser-bridge';
@@ -99,13 +100,22 @@
   }
 
   function createTrack(mimeType, sourceBuffer) {
-    const isFmp4 = (mimeType || '').toLowerCase().includes('mp4');
+    const lower = (mimeType || '').toLowerCase();
+    const isFmp4 = lower.includes('mp4');
+    const isWebm = lower.includes('webm');
+    let streamParser = null;
+    if (isFmp4 && FMP4 && FMP4.createBoxStreamParser) {
+      streamParser = FMP4.createBoxStreamParser();
+    } else if (isWebm && WEBM && WEBM.createWebmStreamParser) {
+      streamParser = WEBM.createWebmStreamParser();
+    }
     return {
       mimeType: mimeType || 'video/mp4',
       kind: classifyTrackKind(mimeType),
       sourceBuffer,
       isFmp4,
-      boxParser: isFmp4 && FMP4 && FMP4.createBoxStreamParser ? FMP4.createBoxStreamParser() : null,
+      isWebm,
+      streamParser,
       representations: [],
       activeRep: null,
       rawChunks: [],
@@ -128,6 +138,9 @@
   function getTrackTotalBytes(track) {
     let total = track.rawBytes;
     for (const rep of track.representations) total += rep.totalBytes;
+    if (track.streamParser && typeof track.streamParser.getPendingBytes === 'function') {
+      total += track.streamParser.getPendingBytes();
+    }
     return total;
   }
 
@@ -168,7 +181,7 @@
     }
     session.downloading = false;
     for (const t of session.tracks) {
-      if (t.boxParser) t.boxParser.reset();
+      if (t.streamParser) t.streamParser.reset();
       t.representations = [];
       t.activeRep = null;
       t.rawChunks = [];
@@ -330,13 +343,13 @@
       }
     }
 
-    if (track.isFmp4 && track.boxParser) {
-      const parsed = track.boxParser.push(bytes);
+    if (track.streamParser) {
+      const parsed = track.streamParser.push(bytes);
 
       for (const initSeg of parsed.initSegments) {
         let matched = null;
         for (const rep of track.representations) {
-          if (FMP4.bytesEqual(rep.initBytes, initSeg.initBytes)) {
+          if (FMP4 && FMP4.bytesEqual(rep.initBytes, initSeg.initBytes)) {
             matched = rep;
             break;
           }
@@ -387,7 +400,8 @@
           track.activeRep = null;
         }
         track.isFmp4 = false;
-        track.boxParser = null;
+        track.isWebm = false;
+        track.streamParser = null;
         if (parsed.rawBytes && parsed.rawBytes.length > 0) {
           track.rawChunks.push(parsed.rawBytes);
           track.rawBytes += parsed.rawBytes.length;
@@ -922,11 +936,17 @@
 
   function buildTrackBlobParts(track) {
     const bestRep = getBestRepresentation(track);
-    if (track.isFmp4 && bestRep && bestRep.initBytes && bestRep.fragments.length > 0) {
+    if ((track.isFmp4 || track.isWebm) && bestRep && bestRep.initBytes && bestRep.fragments.length > 0) {
       const sorted = bestRep.fragments.slice().sort((a, b) => {
         if (a.decodeTime == null || b.decodeTime == null) return 0;
         return a.decodeTime - b.decodeTime;
       });
+      if (track.isFmp4 && FMP4 && typeof FMP4.rewriteFragmentHeaders === 'function') {
+        return [
+          bestRep.initBytes,
+          ...sorted.map((f, idx) => FMP4.rewriteFragmentHeaders(f.bytes, null, idx + 1)),
+        ];
+      }
       return [bestRep.initBytes, ...sorted.map((f) => f.bytes)];
     }
     if (track.rawChunks.length > 0) {

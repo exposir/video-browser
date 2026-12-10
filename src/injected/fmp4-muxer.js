@@ -257,13 +257,15 @@
           }
         }
       }
-      const trafs = findChildBoxes(copy, box, 'traf');
-      for (const traf of trafs) {
-        const tfhd = findChildBox(copy, traf, 'tfhd');
-        if (tfhd) {
-          const p = tfhd.start + tfhd.headerSize;
-          if (p + 8 <= tfhd.end) {
-            writeUint32(copy, p + 4, newTrackId);
+      if (typeof newTrackId === 'number') {
+        const trafs = findChildBoxes(copy, box, 'traf');
+        for (const traf of trafs) {
+          const tfhd = findChildBox(copy, traf, 'tfhd');
+          if (tfhd) {
+            const p = tfhd.start + tfhd.headerSize;
+            if (p + 8 <= tfhd.end) {
+              writeUint32(copy, p + 4, newTrackId);
+            }
           }
         }
       }
@@ -402,6 +404,7 @@
     let queuedBytes = 0;
     let pendingFtyp = null;
     let pendingMoof = null;
+    let pendingBetween = [];
 
     function peekBytes(n) {
       if (queuedBytes < n) return null;
@@ -486,7 +489,7 @@
         if (boxSize === 1) {
           if (queuedBytes < 16) break; // wait for 64-bit largesize
           const hdr16 = peekBytes(16);
-          boxSize = readUint64(hdr16, 8);
+          boxSize = readUint64AsNumber(hdr16, 8);
           headerLen = 16;
         }
 
@@ -504,26 +507,38 @@
         const boxBytes = consumeBytes(boxSize);
         if (type === 'ftyp') {
           pendingFtyp = boxBytes;
+          pendingMoof = null;
+          pendingBetween = [];
         } else if (type === 'moov') {
           const initBytes = pendingFtyp ? concatBytes([pendingFtyp, boxBytes]) : boxBytes;
           pendingFtyp = null;
+          pendingMoof = null;
+          pendingBetween = [];
           res.initSegments.push({
             initBytes,
             timescale: extractTimescale(boxBytes, { start: 0, headerSize: headerLen, end: boxBytes.length }) || 1,
           });
         } else if (type === 'moof') {
           pendingMoof = boxBytes;
+          pendingBetween = [];
         } else if (type === 'mdat') {
           if (pendingMoof) {
             const moof = pendingMoof;
+            const between = pendingBetween;
             pendingMoof = null;
+            pendingBetween = [];
+            const parts = between.length > 0 ? [moof, ...between, boxBytes] : [moof, boxBytes];
             res.fragments.push({
-              bytes: concatBytes([moof, boxBytes]),
+              bytes: concatBytes(parts),
               decodeTime: extractMoofDecodeTime(moof, parseBoxes(moof)[0]),
             });
           }
+        } else if (pendingMoof) {
+          // Preserve intervening boxes (free/emsg/uuid/skip) between moof and mdat
+          // so default-base-is-moof trun.data_offset stays byte-accurate!
+          pendingBetween.push(boxBytes);
         }
-        // Ignore styp, sidx, free, skip, emsg, prft, mfra cleanly at box boundaries
+        // Ignore top-level styp, sidx, free, skip, emsg, prft, mfra outside moof..mdat
       }
 
       return res;
@@ -534,12 +549,19 @@
       queuedBytes = 0;
       pendingFtyp = null;
       pendingMoof = null;
+      pendingBetween = [];
     }
 
     return {
       push,
       reset,
-      getPendingBytes: () => queuedBytes,
+      getPendingBytes: () => {
+        let extra = queuedBytes;
+        if (pendingFtyp) extra += pendingFtyp.length;
+        if (pendingMoof) extra += pendingMoof.length;
+        for (const b of pendingBetween) extra += b.length;
+        return extra;
+      },
     };
   }
 
@@ -551,6 +573,7 @@
     inspectChunk,
     mergeInitSegments,
     muxFmp4Tracks,
+    rewriteFragmentHeaders,
     concatBytes,
     CONTAINER_BOXES,
   };

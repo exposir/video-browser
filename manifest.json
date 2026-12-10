@@ -32,6 +32,7 @@
       ],
       "js": [
         "src/injected/fmp4-muxer.js",
+        "src/injected/webm-parser.js",
         "src/injected/range-downloader.js",
         "src/injected/mse-hook.js"
       ],

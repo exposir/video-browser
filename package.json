@@ -5,7 +5,7 @@
   "description": "Production Chrome MV3 extension for single-source non-DRM HTML5/MSE video capture with a Preact + Signals interactive floating panel.",
   "scripts": {
     "build:ui": "node scripts/build-ui.mjs",
-    "lint": "node --check src/injected/fmp4-muxer.js && node --check src/injected/range-downloader.js && node --check src/injected/mse-hook.js && node --check src/content/floating-panel.js && node --check src/content/bridge.js && node --check src/background/service-worker.js && node --check src/popup/popup.js && python3 -m json.tool manifest.json > /dev/null",
+    "lint": "node --check src/injected/fmp4-muxer.js && node --check src/injected/webm-parser.js && node --check src/injected/range-downloader.js && node --check src/injected/mse-hook.js && node --check src/content/floating-panel.js && node --check src/content/bridge.js && node --check src/background/service-worker.js && node --check src/popup/popup.js && python3 -m json.tool manifest.json > /dev/null",
     "test": "node --test tests/*.test.mjs",
     "test:e2e": "node tests/e2e-ego.mjs",
     "build": "npm run build:ui && node scripts/build-zip.mjs"

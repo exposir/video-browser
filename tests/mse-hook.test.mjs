@@ -1,8 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import vm from 'node:vm';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 
@@ -230,9 +232,11 @@ function createBrowserEnv({ title = 'Test Video: Demo/Clip', fetchImpl = null } 
 
   const ctx = vm.createContext(mockWindow);
   const muxerCode = fs.readFileSync(path.join(rootDir, 'src/injected/fmp4-muxer.js'), 'utf8');
+  const webmCode = fs.readFileSync(path.join(rootDir, 'src/injected/webm-parser.js'), 'utf8');
   const rangeCode = fs.readFileSync(path.join(rootDir, 'src/injected/range-downloader.js'), 'utf8');
   const hookCode = fs.readFileSync(path.join(rootDir, 'src/injected/mse-hook.js'), 'utf8');
   vm.runInContext(muxerCode, ctx, { filename: 'fmp4-muxer.js' });
+  vm.runInContext(webmCode, ctx, { filename: 'webm-parser.js' });
   vm.runInContext(rangeCode, ctx, { filename: 'range-downloader.js' });
   vm.runInContext(hookCode, ctx, { filename: 'mse-hook.js' });
   const vmWindow = vm.runInContext('window', ctx);
@@ -709,4 +713,95 @@ test('FAST_DOWNLOAD pulls remaining ranges immediately at 25% buffered and serve
   sessions = env.getLatestSessions();
   assert.equal(sessions[0].savedComplete, true);
   assert.equal(sessions[0].cacheHits, 1);
+});
+
+test('YouTube-style hybrid fMP4 video + WebM Opus audio with misaligned chunks, seek dupes & truncated tails exports 100% ffmpeg-clean files', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'vb-hybrid-mse-'));
+  try {
+    const vSrc = path.join(tmpDir, 'v.mp4');
+    const aSrc = path.join(tmpDir, 'a.webm');
+    const vOut = path.join(tmpDir, 'exported_video.mp4');
+    const aOut = path.join(tmpDir, 'exported_audio.webm');
+
+    execFileSync('ffmpeg', [
+      '-y', '-v', 'error',
+      '-f', 'lavfi', '-i', 'testsrc=duration=2:size=320x240:rate=24',
+      '-c:v', 'libx264', '-pix_fmt', 'yuv420p',
+      '-movflags', 'frag_keyframe+empty_moov+default_base_moof',
+      vSrc,
+    ]);
+    execFileSync('ffmpeg', [
+      '-y', '-v', 'error',
+      '-f', 'lavfi', '-i', 'sine=frequency=440:duration=2:sample_rate=48000',
+      '-c:a', 'libopus', '-b:a', '64k',
+      '-cluster_time_limit', '500',
+      '-f', 'webm',
+      aSrc,
+    ]);
+
+    const vRaw = new Uint8Array(fs.readFileSync(vSrc));
+    const aRaw = new Uint8Array(fs.readFileSync(aSrc));
+
+    const env = createBrowserEnv({ title: 'YouTube Hybrid AV1+Opus' });
+    env.sendBridgeMessage('SETTINGS_UPDATE', { autoSave: false, autoMuxFmp4: true, minSizeBytes: 100 });
+
+    const ms = new env.window.MediaSource();
+    const blobUrl = env.window.URL.createObjectURL(ms);
+    const video = new env.window.HTMLMediaElement();
+    video.src = blobUrl;
+    video.currentSrc = blobUrl;
+    video.duration = 2;
+    env.videos.push(video);
+
+    const vBuf = ms.addSourceBuffer('video/mp4; codecs="avc1.64001f"');
+    const aBuf = ms.addSourceBuffer('audio/webm; codecs="opus"');
+
+    // Feed misaligned prime-byte chunks + truncated trailing chunk on BOTH tracks!
+    const vWithTruncTail = fmp4.concatBytes([vRaw, vRaw.subarray(0, 120)]);
+    const aWithTruncTail = fmp4.concatBytes([aRaw, aRaw.subarray(0, 120)]);
+    for (let off = 0; off < vWithTruncTail.length; off += 173) {
+      vBuf.appendBuffer(vWithTruncTail.subarray(off, Math.min(off + 173, vWithTruncTail.length)));
+    }
+    for (let off = 0; off < aWithTruncTail.length; off += 139) {
+      aBuf.appendBuffer(aWithTruncTail.subarray(off, Math.min(off + 139, aWithTruncTail.length)));
+    }
+
+    // Verify pendingBytes are included in reported totalBytes
+    env.sendBridgeMessage('REQUEST_STATE');
+    const sessions = env.getLatestSessions();
+    assert.equal(sessions.length, 1);
+    assert.ok(sessions[0].totalBytes >= vRaw.length + aRaw.length);
+
+    // Export session -> produces separate _video.mp4 and _audio.webm
+    env.sendBridgeMessage('SAVE_SESSION', { sessionId: sessions[0].id, customFilename: 'Hybrid_Export' });
+    await new Promise((r) => setTimeout(r, 80));
+
+    assert.equal(env.downloadedBlobs.length, 2);
+    assert.equal(env.downloadedBlobs[0].filename, 'Hybrid_Export_video.mp4');
+    assert.equal(env.downloadedBlobs[1].filename, 'Hybrid_Export_audio.webm');
+
+    const vBytes = new Uint8Array(await env.downloadedBlobs[0].blob.arrayBuffer());
+    const aBytes = new Uint8Array(await env.downloadedBlobs[1].blob.arrayBuffer());
+    fs.writeFileSync(vOut, vBytes);
+    fs.writeFileSync(aOut, aBytes);
+
+    // Verify monotonic mfhd sequence numbering (1..N) in exported single-track fMP4!
+    const moofs = fmp4.parseBoxes(vBytes).filter((b) => b.type === 'moof');
+    assert.ok(moofs.length > 0);
+    const seqs = moofs.map((moof) => {
+      const children = fmp4.parseBoxes(vBytes, moof.start + 8, moof.end);
+      const mfhd = children.find((b) => b.type === 'mfhd');
+      return new DataView(vBytes.buffer, vBytes.byteOffset + mfhd.start + 12, 4).getUint32(0, false);
+    });
+    assert.deepEqual(seqs, seqs.map((_, i) => i + 1));
+
+    // Both files must decode in ffmpeg with ZERO errors and ZERO premature EOF warnings!
+    const vDec = spawnSync('ffmpeg', ['-v', 'error', '-i', vOut, '-f', 'null', '-'], { encoding: 'utf8' });
+    assert.equal(vDec.status, 0, `video decode failed: ${vDec.stderr}`);
+    const aDec = spawnSync('ffmpeg', ['-v', 'warning', '-i', aOut, '-f', 'null', '-'], { encoding: 'utf8' });
+    assert.equal(aDec.status, 0, `audio decode failed: ${aDec.stderr}`);
+    assert.equal(aDec.stderr.includes('File ended prematurely'), false, `unexpected warning: ${aDec.stderr}`);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });
