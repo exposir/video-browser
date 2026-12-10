@@ -320,3 +320,62 @@ test('muxFmp4Tracks monotonically renumbers mfhd sequence_number (1..N)', () => 
   });
   assert.deepEqual(seqNums, [1, 2, 3, 4]);
 });
+
+test('createBoxStreamParser reassembles misaligned sub-box chunks (YouTube SABR/AV1 style) into 100% valid ffmpeg-decodable MP4', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'vb-stream-box-'));
+  try {
+    const vFile = path.join(tmpDir, 'v.mp4');
+    const aFile = path.join(tmpDir, 'a.mp4');
+    const outFile = path.join(tmpDir, 'out.mp4');
+
+    execFileSync('ffmpeg', [
+      '-y', '-v', 'error',
+      '-f', 'lavfi', '-i', 'testsrc=duration=2:size=320x240:rate=24',
+      '-c:v', 'libx264', '-pix_fmt', 'yuv420p',
+      '-movflags', 'frag_keyframe+empty_moov+default_base_moof',
+      vFile,
+    ]);
+    execFileSync('ffmpeg', [
+      '-y', '-v', 'error',
+      '-f', 'lavfi', '-i', 'sine=frequency=440:duration=2',
+      '-c:a', 'aac', '-b:a', '64k',
+      '-movflags', 'frag_keyframe+empty_moov+default_base_moof',
+      aFile,
+    ]);
+
+    const vRaw = new Uint8Array(fs.readFileSync(vFile));
+    const aRaw = new Uint8Array(fs.readFileSync(aFile));
+
+    function parseStreamInWeirdSlices(raw, sliceSize) {
+      const parser = fmp4.createBoxStreamParser();
+      let initBytes = null;
+      let timescale = 1;
+      const fragments = [];
+      for (let off = 0; off < raw.length; off += sliceSize) {
+        const res = parser.push(raw.subarray(off, Math.min(off + sliceSize, raw.length)));
+        assert.equal(res.fallbackRaw, false, 'must never falsely fall back to raw on misaligned fMP4 slice');
+        for (const init of res.initSegments) {
+          initBytes = init.initBytes;
+          timescale = init.timescale;
+        }
+        for (const frag of res.fragments) fragments.push(frag);
+      }
+      assert.equal(parser.getPendingBytes(), 0, 'all bytes consumed cleanly');
+      return { initBytes, timescale, fragments };
+    }
+
+    // Slice right through moov, moof, and mdat at awkward prime sizes (137 B and 251 B)!
+    const vRep = parseStreamInWeirdSlices(vRaw, 137);
+    const aRep = parseStreamInWeirdSlices(aRaw, 251);
+    assert.ok(vRep.initBytes && vRep.fragments.length > 0);
+    assert.ok(aRep.initBytes && aRep.fragments.length > 0);
+
+    const muxed = fmp4.concatBytes(fmp4.muxFmp4Tracks(vRep, aRep));
+    fs.writeFileSync(outFile, muxed);
+
+    // Must decode with ZERO errors in ffmpeg!
+    execFileSync('ffmpeg', ['-v', 'error', '-i', outFile, '-f', 'null', '-'], { stdio: 'pipe' });
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

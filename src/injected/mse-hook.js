@@ -99,11 +99,13 @@
   }
 
   function createTrack(mimeType, sourceBuffer) {
+    const isFmp4 = (mimeType || '').toLowerCase().includes('mp4');
     return {
       mimeType: mimeType || 'video/mp4',
       kind: classifyTrackKind(mimeType),
       sourceBuffer,
-      isFmp4: (mimeType || '').toLowerCase().includes('mp4'),
+      isFmp4,
+      boxParser: isFmp4 && FMP4 && FMP4.createBoxStreamParser ? FMP4.createBoxStreamParser() : null,
       representations: [],
       activeRep: null,
       rawChunks: [],
@@ -166,6 +168,7 @@
     }
     session.downloading = false;
     for (const t of session.tracks) {
+      if (t.boxParser) t.boxParser.reset();
       t.representations = [];
       t.activeRep = null;
       t.rawChunks = [];
@@ -327,13 +330,13 @@
       }
     }
 
-    if (track.isFmp4 && FMP4 && FMP4.isIsoBmff(bytes)) {
-      const inspected = FMP4.inspectChunk(bytes);
+    if (track.isFmp4 && track.boxParser) {
+      const parsed = track.boxParser.push(bytes);
 
-      if (inspected.initBytes) {
+      for (const initSeg of parsed.initSegments) {
         let matched = null;
         for (const rep of track.representations) {
-          if (FMP4.bytesEqual(rep.initBytes, inspected.initBytes)) {
+          if (FMP4.bytesEqual(rep.initBytes, initSeg.initBytes)) {
             matched = rep;
             break;
           }
@@ -341,20 +344,20 @@
         if (matched) {
           track.activeRep = matched;
         } else {
-          const rep = createRepresentation(inspected.initBytes, inspected.timescale || 1);
+          const rep = createRepresentation(initSeg.initBytes, initSeg.timescale || 1);
           track.representations.push(rep);
           track.activeRep = rep;
         }
       }
 
-      if (inspected.fragments.length > 0) {
+      if (parsed.fragments.length > 0) {
         if (!track.activeRep) {
-          const rep = createRepresentation(null, inspected.timescale || 1);
+          const rep = createRepresentation(null, 1);
           track.representations.push(rep);
           track.activeRep = rep;
         }
         const rep = track.activeRep;
-        for (const frag of inspected.fragments) {
+        for (const frag of parsed.fragments) {
           if (frag.decodeTime != null) {
             if (rep.fragmentMap.has(frag.decodeTime)) continue;
             rep.fragmentMap.set(frag.decodeTime, frag);
@@ -369,13 +372,7 @@
         }
       }
 
-      if (!inspected.initBytes && inspected.fragments.length === 0) {
-        track.rawChunks.push(bytes);
-        track.rawBytes += bytes.length;
-        track.rawCount += 1;
-      }
-    } else {
-      if (track.isFmp4) {
+      if (parsed.fallbackRaw) {
         const bestRep = getBestRepresentation(track);
         if (bestRep) {
           if (bestRep.initBytes) {
@@ -390,7 +387,14 @@
           track.activeRep = null;
         }
         track.isFmp4 = false;
+        track.boxParser = null;
+        if (parsed.rawBytes && parsed.rawBytes.length > 0) {
+          track.rawChunks.push(parsed.rawBytes);
+          track.rawBytes += parsed.rawBytes.length;
+          track.rawCount += 1;
+        }
       }
+    } else {
       track.rawChunks.push(bytes);
       track.rawBytes += bytes.length;
       track.rawCount += 1;

@@ -382,7 +382,169 @@
     return out;
   }
 
+
+  function isValidFourCC(b0, b1, b2, b3) {
+    return (
+      b0 >= 0x20 && b0 <= 0x7e &&
+      b1 >= 0x20 && b1 <= 0x7e &&
+      b2 >= 0x20 && b2 <= 0x7e &&
+      b3 >= 0x20 && b3 <= 0x7e
+    );
+  }
+
+  /**
+   * Stateful streaming ISO BMFF box reassembler.
+   * Handles arbitrary sub-box chunking (e.g., YouTube/SABR splitting moov/moof/mdat
+   * across multiple SourceBuffer.appendBuffer() calls) with ZERO dropped bytes.
+   */
+  function createBoxStreamParser() {
+    let queue = [];
+    let queuedBytes = 0;
+    let pendingFtyp = null;
+    let pendingMoof = null;
+
+    function peekBytes(n) {
+      if (queuedBytes < n) return null;
+      if (queue.length > 0 && queue[0].length >= n) {
+        return queue[0].subarray(0, n);
+      }
+      const out = new Uint8Array(n);
+      let off = 0;
+      for (let i = 0; i < queue.length && off < n; i++) {
+        const take = Math.min(queue[i].length, n - off);
+        out.set(queue[i].subarray(0, take), off);
+        off += take;
+      }
+      return out;
+    }
+
+    function consumeBytes(n) {
+      if (n <= 0 || queuedBytes < n) return new Uint8Array(0);
+      if (queue.length > 0 && queue[0].length === n) {
+        const exact = queue.shift();
+        queuedBytes -= n;
+        return exact;
+      }
+      if (queue.length > 0 && queue[0].length > n) {
+        const head = queue[0];
+        const out = head.subarray(0, n).slice();
+        queue[0] = head.subarray(n);
+        queuedBytes -= n;
+        return out;
+      }
+      const out = new Uint8Array(n);
+      let off = 0;
+      while (off < n && queue.length > 0) {
+        const head = queue[0];
+        const need = n - off;
+        if (head.length <= need) {
+          out.set(head, off);
+          off += head.length;
+          queue.shift();
+        } else {
+          out.set(head.subarray(0, need), off);
+          queue[0] = head.subarray(need);
+          off += need;
+        }
+      }
+      queuedBytes -= n;
+      return out;
+    }
+
+    function drainAll() {
+      const all = concatBytes(queue);
+      queue = [];
+      queuedBytes = 0;
+      return all;
+    }
+
+    function push(chunk) {
+      const res = {
+        initSegments: [],
+        fragments: [],
+        fallbackRaw: false,
+        rawBytes: null,
+      };
+      if (!chunk || chunk.length === 0) return res;
+      queue.push(chunk);
+      queuedBytes += chunk.length;
+
+      while (queuedBytes >= 8) {
+        const hdr = peekBytes(8);
+        if (!hdr) break;
+        if (!isValidFourCC(hdr[4], hdr[5], hdr[6], hdr[7])) {
+          // Not a valid ISO BMFF box boundary (e.g., WebM EBML) -> hand back raw bytes
+          res.fallbackRaw = true;
+          res.rawBytes = drainAll();
+          return res;
+        }
+
+        let boxSize = readUint32(hdr, 0);
+        const type = String.fromCharCode(hdr[4], hdr[5], hdr[6], hdr[7]);
+        let headerLen = 8;
+
+        if (boxSize === 1) {
+          if (queuedBytes < 16) break; // wait for 64-bit largesize
+          const hdr16 = peekBytes(16);
+          boxSize = readUint64(hdr16, 8);
+          headerLen = 16;
+        }
+
+        if (boxSize < headerLen || !Number.isFinite(boxSize)) {
+          res.fallbackRaw = true;
+          res.rawBytes = drainAll();
+          return res;
+        }
+
+        // Wait until the FULL box has arrived across appendBuffer() calls!
+        if (queuedBytes < boxSize) {
+          break;
+        }
+
+        const boxBytes = consumeBytes(boxSize);
+        if (type === 'ftyp') {
+          pendingFtyp = boxBytes;
+        } else if (type === 'moov') {
+          const initBytes = pendingFtyp ? concatBytes([pendingFtyp, boxBytes]) : boxBytes;
+          pendingFtyp = null;
+          res.initSegments.push({
+            initBytes,
+            timescale: extractTimescale(boxBytes, { start: 0, headerSize: headerLen, end: boxBytes.length }) || 1,
+          });
+        } else if (type === 'moof') {
+          pendingMoof = boxBytes;
+        } else if (type === 'mdat') {
+          if (pendingMoof) {
+            const moof = pendingMoof;
+            pendingMoof = null;
+            res.fragments.push({
+              bytes: concatBytes([moof, boxBytes]),
+              decodeTime: extractMoofDecodeTime(moof, parseBoxes(moof)[0]),
+            });
+          }
+        }
+        // Ignore styp, sidx, free, skip, emsg, prft, mfra cleanly at box boundaries
+      }
+
+      return res;
+    }
+
+    function reset() {
+      queue = [];
+      queuedBytes = 0;
+      pendingFtyp = null;
+      pendingMoof = null;
+    }
+
+    return {
+      push,
+      reset,
+      getPendingBytes: () => queuedBytes,
+    };
+  }
+
   const api = {
+    createBoxStreamParser,
     parseBoxes,
     bytesEqual,
     isIsoBmff,
