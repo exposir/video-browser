@@ -37,6 +37,7 @@
         "src/injected/range-downloader.js",
         "src/injected/range-interceptor.js",
         "src/injected/session-exporter.js",
+        "src/injected/dom-hooks.js",
         "src/injected/mse-hook.js"
       ],
       "run_at": "document_start",

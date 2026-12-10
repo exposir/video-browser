@@ -1,7 +1,7 @@
 /**
- * [INPUT]: 依赖 window.__VB_FMP4__、__VB_WEBM__、__VB_TRACK__、__VB_RANGE__、__VB_RANGE_HOOK__ 与 __VB_EXPORTER__
- * [OUTPUT]: 在 MAIN 世界注入 MediaSource/SourceBuffer/URL/EME 钩子，管理媒体会话状态并通过 window.postMessage 与 bridge.js 双向通信
- * [POS]: src/injected 的薄入口编排器；汇总轨道缓冲、区间拦截、导出编排与 DRM 熔断，所有重逻辑下沉至同级专职模块
+ * [INPUT]: 依赖 window.__VB_FMP4__、__VB_WEBM__、__VB_TRACK__、__VB_RANGE__、__VB_RANGE_HOOK__、__VB_EXPORTER__ 与 __VB_DOM_HOOKS__
+ * [OUTPUT]: 在 MAIN 世界协调媒体会话生命周期、内存配额、DRM 熔断与 bridge.js 双向消息路由
+ * [POS]: src/injected 的极薄编排入口；所有解析、拦截、导出与 DOM 挂钩均委托至同级专职模块
  * [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
  */
 (function initVideoBrowserHook() {
@@ -16,6 +16,7 @@
   const RANGE = window.__VB_RANGE__;
   const RANGE_HOOK = window.__VB_RANGE_HOOK__;
   const EXPORTER = window.__VB_EXPORTER__;
+  const DOM_HOOKS = window.__VB_DOM_HOOKS__;
   const MSG_FROM_MAIN = 'video-browser-main';
   const MSG_FROM_BRIDGE = 'video-browser-bridge';
 
@@ -34,13 +35,14 @@
   const sessions = new Map();
   const directVideoToSession = new WeakMap();
   const videoToActiveSession = new WeakMap();
-  const boundVideos = new WeakSet();
 
   const origFetch = typeof window.fetch === 'function' ? window.fetch.bind(window) : null;
-
-  function nowMs() {
-    return Date.now();
-  }
+  const nowMs = () => Date.now();
+  const classifyTrackKind = TRACK.classifyTrackKind;
+  const createTrack = (mimeType, sb) => TRACK.createTrack(mimeType, sb, { FMP4, WEBM });
+  const getBestRepresentation = TRACK.getBestRepresentation;
+  const getTrackTotalBytes = TRACK.getTrackTotalBytes;
+  const getTrackChunkCount = TRACK.getTrackChunkCount;
 
   function getMaxMemoryBytes() {
     if (settings.maxMemoryMB === 0 || settings.maxMemoryMB == null) return Infinity;
@@ -74,12 +76,6 @@
   function isSessionReady(session) {
     return Boolean(session.type === 'direct' || session.ended || session.bufferedRatio >= 0.985);
   }
-
-  const classifyTrackKind = TRACK.classifyTrackKind;
-  const createTrack = (mimeType, sb) => TRACK.createTrack(mimeType, sb, { FMP4, WEBM });
-  const getBestRepresentation = TRACK.getBestRepresentation;
-  const getTrackTotalBytes = TRACK.getTrackTotalBytes;
-  const getTrackChunkCount = TRACK.getTrackChunkCount;
 
   function getSessionTotalBytes(session) {
     let total = 0;
@@ -277,7 +273,6 @@
     if (session.drmProtected || session.memoryCapped) return;
     const bytes = toUint8Array(rawData);
     if (!bytes || bytes.length === 0) return;
-
     if (!enforceMemoryBudget(session)) {
       scheduleStateBroadcast();
       return;
@@ -287,13 +282,10 @@
     const isActiveOnVideo = !session.videoEl || videoToActiveSession.get(session.videoEl) === session;
     if (isActiveOnVideo && !session.saved) {
       const liveTitle = getPageTitle();
-      if (liveTitle && liveTitle !== location.hostname) {
-        session.title = liveTitle;
-      }
+      if (liveTitle && liveTitle !== location.hostname) session.title = liveTitle;
     }
 
     TRACK.pushTrackBytes(track, bytes, { FMP4 });
-
     enforceMemoryBudget(session);
     updateVideoProgress(session);
     scheduleStateBroadcast();
@@ -305,9 +297,7 @@
     }
     const duration = videoEl.duration;
     const ranges = videoEl.buffered;
-    if (!ranges || ranges.length === 0) {
-      return { duration, ratio: 0, coversFull: false };
-    }
+    if (!ranges || ranges.length === 0) return { duration, ratio: 0, coversFull: false };
     let covered = 0;
     let maxEnd = 0;
     let minStart = Infinity;
@@ -328,276 +318,66 @@
       return;
     }
     if (session.type === 'mse') {
-      const totalBytes = getSessionTotalBytes(session);
-      if (totalBytes < settings.minSizeBytes) return;
+      if (getSessionTotalBytes(session) < settings.minSizeBytes) return;
       const hasVideo = session.tracks.some((t) => t.kind === 'video' && getTrackTotalBytes(t) > 0);
       if (!hasVideo) return;
     }
     exporter.exportSession(session, { trigger, complete: true });
   }
 
+  let domHooks = null;
+
   function updateVideoProgress(session) {
     if (!session || session.drmProtected) return;
-
-    if (!session.videoEl && session.blobUrl) {
-      const videos = document.querySelectorAll('video');
-      for (const v of videos) {
+    if (!session.videoEl && session.blobUrl && domHooks) {
+      for (const v of document.querySelectorAll('video')) {
         if (v.src === session.blobUrl || v.currentSrc === session.blobUrl) {
-          attachVideoElement(session, v);
+          domHooks.attachVideoElement(session, v);
           break;
         }
       }
     }
-
-    if (session.videoEl) {
-      if (session.videoEl.mediaKeys) {
-        markDrmProtected(session, 'mediaKeys');
-        return;
-      }
-      const cov = computeBufferedCoverage(session.videoEl);
-      if (cov.duration > 0) {
-        session.duration = cov.duration;
-        session.bufferedRatio = Math.max(session.bufferedRatio, cov.ratio);
-      }
-      const readyNow = session.ended || cov.coversFull;
-      if (readyNow && !session.savedComplete && !session.saving && !session.downloading) {
-        if (session.queuedForSave) {
-          const fname = session.queuedFilename || undefined;
-          session.queuedForSave = false;
-          exporter.exportSession(session, {
-            trigger: 'queued-ready',
-            customFilename: fname,
-            complete: true,
-          });
-        } else if (settings.autoSave) {
-          maybeAutoSave(session, session.ended ? 'ended' : 'buffered');
-        }
-      }
-    }
-  }
-
-  function attachVideoElement(session, videoEl) {
-    if (!videoEl || session.videoEl === videoEl) return;
-
-    const prev = videoToActiveSession.get(videoEl);
-    if (prev && prev !== session && !prev.saved && !prev.downloading && prev.bufferedRatio < 0.05 && getSessionTotalBytes(prev) < 512 * 1024) {
-      releaseSessionBuffers(prev);
-      sessions.delete(prev.id);
-      if (prev.blobUrl) blobUrlToSession.delete(prev.blobUrl);
-    }
-    videoToActiveSession.set(videoEl, session);
-    session.videoEl = videoEl;
-
-    if (videoEl.mediaKeys) {
+    if (!session.videoEl) return;
+    if (session.videoEl.mediaKeys) {
       markDrmProtected(session, 'mediaKeys');
       return;
     }
-
-    const onEncrypted = () => markDrmProtected(session, 'encrypted-event');
-    const onProgress = () => updateVideoProgress(session);
-    const onEnded = () => {
-      session.ended = true;
-      session.bufferedRatio = 1;
-      updateVideoProgress(session);
-      scheduleStateBroadcast();
-    };
-
-    videoEl.addEventListener('encrypted', onEncrypted);
-    videoEl.addEventListener('progress', onProgress);
-    videoEl.addEventListener('timeupdate', onProgress);
-    videoEl.addEventListener('loadedmetadata', onProgress);
-    videoEl.addEventListener('ended', onEnded);
-  }
-
-  function inspectVideoElement(videoEl) {
-    if (!videoEl || videoEl.tagName !== 'VIDEO') return;
-
-    if (!boundVideos.has(videoEl)) {
-      boundVideos.add(videoEl);
-      videoEl.addEventListener('encrypted', () => {
-        const s =
-          blobUrlToSession.get(videoEl.src) ||
-          blobUrlToSession.get(videoEl.currentSrc) ||
-          directVideoToSession.get(videoEl);
-        if (s) markDrmProtected(s, 'encrypted-event');
-      });
-      videoEl.addEventListener('loadedmetadata', () => inspectVideoElement(videoEl));
-      videoEl.addEventListener('play', () => inspectVideoElement(videoEl));
+    const cov = computeBufferedCoverage(session.videoEl);
+    if (cov.duration > 0) {
+      session.duration = cov.duration;
+      session.bufferedRatio = Math.max(session.bufferedRatio, cov.ratio);
     }
-
-    const src = videoEl.currentSrc || videoEl.src;
-    if (!src) return;
-
-    if (src.startsWith('blob:')) {
-      const mseSession = blobUrlToSession.get(src);
-      if (mseSession) {
-        attachVideoElement(mseSession, videoEl);
-        updateVideoProgress(mseSession);
+    const readyNow = session.ended || cov.coversFull;
+    if (readyNow && !session.savedComplete && !session.saving && !session.downloading) {
+      if (session.queuedForSave) {
+        const fname = session.queuedFilename || undefined;
+        session.queuedForSave = false;
+        exporter.exportSession(session, { trigger: 'queued-ready', customFilename: fname, complete: true });
+      } else if (settings.autoSave) {
+        maybeAutoSave(session, session.ended ? 'ended' : 'buffered');
       }
-      return;
-    }
-
-    if (/^https?:\/\//i.test(src)) {
-      let directSession = directVideoToSession.get(videoEl);
-      if (!directSession || directSession.srcUrl !== src) {
-        directSession = createDirectSession(videoEl, src);
-        attachVideoElement(directSession, videoEl);
-      }
-      updateVideoProgress(directSession);
     }
   }
 
-  // --- Hook 1: URL.createObjectURL ---
-  const origCreateObjectURL = URL.createObjectURL;
-  if (typeof origCreateObjectURL === 'function') {
-    URL.createObjectURL = function hookedCreateObjectURL(obj) {
-      const url = origCreateObjectURL.apply(this, arguments);
-      try {
-        if (
-          (typeof MediaSource !== 'undefined' && obj instanceof MediaSource) ||
-          (typeof ManagedMediaSource !== 'undefined' && obj instanceof ManagedMediaSource)
-        ) {
-          const session = msToSession.get(obj) || createMseSession(obj);
-          session.blobUrl = url;
-          blobUrlToSession.set(url, session);
-        }
-      } catch (_err) {
-        // Ignore
-      }
-      return url;
-    };
-  }
-
-  // --- Hook 2: SourceBuffer.prototype.appendBuffer ---
-  if (
-    typeof SourceBuffer !== 'undefined' &&
-    SourceBuffer.prototype &&
-    typeof SourceBuffer.prototype.appendBuffer === 'function'
-  ) {
-    const origProtoAppend = SourceBuffer.prototype.appendBuffer;
-    SourceBuffer.prototype.appendBuffer = function hookedProtoAppendBuffer(data) {
-      try {
-        let meta = sbToMeta.get(this);
-        if (!meta) {
-          const latestMse = [...sessions.values()].reverse().find((s) => s.type === 'mse');
-          const session = latestMse || createMseSession({});
-          const track = createTrack('video/mp4', this);
-          session.tracks.push(track);
-          meta = { session, track };
-          sbToMeta.set(this, meta);
-        }
-        appendChunkToTrack(meta.session, meta.track, data);
-      } catch (err) {
-        console.warn('[Video Browser] capture chunk error:', err);
-      }
-      return origProtoAppend.apply(this, arguments);
-    };
-  }
-
-  // --- Hook 2b: MediaSource & ManagedMediaSource prototypes ---
-  function hookMediaSourceClass(MSClass) {
-    if (!MSClass || !MSClass.prototype) return;
-    const origAddSourceBuffer = MSClass.prototype.addSourceBuffer;
-    if (typeof origAddSourceBuffer === 'function') {
-      MSClass.prototype.addSourceBuffer = function hookedAddSourceBuffer(mimeType) {
-        const sb = origAddSourceBuffer.apply(this, arguments);
-        try {
-          const session = msToSession.get(this) || createMseSession(this);
-          const track = createTrack(mimeType, sb);
-          session.tracks.push(track);
-          sbToMeta.set(sb, { session, track });
-
-          if (typeof SourceBuffer === 'undefined' && sb && typeof sb.appendBuffer === 'function') {
-            const origAppend = sb.appendBuffer;
-            sb.appendBuffer = function hookedAppendBuffer(data) {
-              try {
-                appendChunkToTrack(session, track, data);
-              } catch (err) {
-                console.warn('[Video Browser] capture chunk error:', err);
-              }
-              return origAppend.apply(this, arguments);
-            };
-          }
-        } catch (err) {
-          console.warn('[Video Browser] addSourceBuffer hook error:', err);
-        }
-        return sb;
-      };
-    }
-
-    const origEndOfStream = MSClass.prototype.endOfStream;
-    if (typeof origEndOfStream === 'function') {
-      MSClass.prototype.endOfStream = function hookedEndOfStream() {
-        try {
-          const session = msToSession.get(this);
-          if (session) {
-            session.endOfStreamCalled = true;
-            updateVideoProgress(session);
-            if (session.bufferedRatio >= 0.95) {
-              if (session.queuedForSave && !session.savedComplete && !session.saving && !session.downloading) {
-                const fname = session.queuedFilename || undefined;
-                session.queuedForSave = false;
-                exporter.exportSession(session, { trigger: 'queued-endOfStream', customFilename: fname, complete: true });
-              } else {
-                maybeAutoSave(session, 'endOfStream');
-              }
-            }
-            scheduleStateBroadcast();
-          }
-        } catch (_err) {
-          // Ignore
-        }
-        return origEndOfStream.apply(this, arguments);
-      };
-    }
-  }
-
-  if (typeof MediaSource !== 'undefined') hookMediaSourceClass(MediaSource);
-  if (typeof ManagedMediaSource !== 'undefined') hookMediaSourceClass(ManagedMediaSource);
-
-  // --- Hook 3: HTMLMediaElement.prototype.setMediaKeys (DRM detection) ---
-  if (
-    typeof HTMLMediaElement !== 'undefined' &&
-    HTMLMediaElement.prototype &&
-    typeof HTMLMediaElement.prototype.setMediaKeys === 'function'
-  ) {
-    const origSetMediaKeys = HTMLMediaElement.prototype.setMediaKeys;
-    HTMLMediaElement.prototype.setMediaKeys = function hookedSetMediaKeys(mediaKeys) {
-      if (mediaKeys) {
-        const s =
-          blobUrlToSession.get(this.src) ||
-          blobUrlToSession.get(this.currentSrc) ||
-          directVideoToSession.get(this);
-        if (s) markDrmProtected(s, 'setMediaKeys');
-      }
-      return origSetMediaKeys.apply(this, arguments);
-    };
-  }
-
-  function scanVideos() {
-    const videos = document.querySelectorAll('video');
-    for (const v of videos) inspectVideoElement(v);
-  }
-
-  if (typeof MutationObserver !== 'undefined') {
-    const observer = new MutationObserver(() => scanVideos());
-    const startObserver = () => {
-      if (document.documentElement) {
-        observer.observe(document.documentElement, {
-          childList: true,
-          subtree: true,
-          attributes: true,
-          attributeFilter: ['src'],
-        });
-        scanVideos();
-      }
-    };
-    if (document.readyState === 'loading') {
-      document.addEventListener('DOMContentLoaded', startObserver, { once: true });
-    } else {
-      startObserver();
-    }
-  }
+  domHooks = DOM_HOOKS.installDomHooks({
+    msToSession,
+    sbToMeta,
+    blobUrlToSession,
+    sessions,
+    directVideoToSession,
+    videoToActiveSession,
+    createTrack,
+    createMseSession,
+    createDirectSession,
+    getSessionTotalBytes,
+    releaseSessionBuffers,
+    markDrmProtected,
+    appendChunkToTrack,
+    updateVideoProgress,
+    maybeAutoSave,
+    exporter,
+    scheduleStateBroadcast,
+  });
 
   function serializeSessions() {
     const list = [];
@@ -639,17 +419,12 @@
         updatedAt: s.updatedAt,
       });
     }
-    list.sort((a, b) => b.updatedAt - a.updatedAt);
-    return list;
+    return list.sort((a, b) => b.updatedAt - a.updatedAt);
   }
 
   function broadcastState() {
     window.postMessage(
-      {
-        source: MSG_FROM_MAIN,
-        type: 'SESSIONS_UPDATE',
-        payload: { sessions: serializeSessions() },
-      },
+      { source: MSG_FROM_MAIN, type: 'SESSIONS_UPDATE', payload: { sessions: serializeSessions() } },
       '*'
     );
   }
@@ -664,8 +439,7 @@
       }
     }
     const kickVideos = () => {
-      const videos = document.querySelectorAll('video');
-      for (const v of videos) {
+      for (const v of document.querySelectorAll('video')) {
         try {
           v.muted = true;
           if (v.playbackRate < 2) v.playbackRate = 2;
@@ -685,17 +459,17 @@
   }
 
   window.addEventListener('message', (event) => {
-    if (event.source !== window || !event.data) return;
-    if (event.data.source !== MSG_FROM_BRIDGE) return;
-
+    if (event.source !== window || !event.data || event.data.source !== MSG_FROM_BRIDGE) return;
     const { type, payload } = event.data;
+    const s = payload && payload.sessionId ? sessions.get(payload.sessionId) : null;
+
     if (type === 'SETTINGS_UPDATE' && payload) {
       if (typeof payload.autoSave === 'boolean') {
         settings.autoSave = payload.autoSave;
-        for (const s of sessions.values()) {
-          if (!s.drmProtected && !s.savedComplete && !s.downloading) {
-            if (settings.autoSave && !s.autoSaveOptOut) s.queuedForSave = true;
-            if (!settings.autoSave && s.queuedForSave && !s.queuedFilename) s.queuedForSave = false;
+        for (const sess of sessions.values()) {
+          if (!sess.drmProtected && !sess.savedComplete && !sess.downloading) {
+            if (settings.autoSave && !sess.autoSaveOptOut) sess.queuedForSave = true;
+            if (!settings.autoSave && sess.queuedForSave && !sess.queuedFilename) sess.queuedForSave = false;
           }
         }
         scheduleStateBroadcast();
@@ -704,70 +478,44 @@
       if (typeof payload.minSizeBytes === 'number') settings.minSizeBytes = payload.minSizeBytes;
       if (typeof payload.maxMemoryMB === 'number') settings.maxMemoryMB = payload.maxMemoryMB;
     } else if (type === 'REQUEST_STATE') {
-      scanVideos();
+      domHooks.scanVideos();
       broadcastState();
-    } else if (type === 'OFFLINE_SAVE' && payload && payload.sessionId) {
-      const s = sessions.get(payload.sessionId);
-      if (s && !s.drmProtected) {
-        exporter.offlineSaveSession(s, { customFilename: payload.customFilename || undefined });
-      }
+    } else if (type === 'OFFLINE_SAVE' && s && !s.drmProtected) {
+      exporter.offlineSaveSession(s, { customFilename: payload.customFilename || undefined });
     } else if (type === 'START_OFFLINE_WORKER') {
       startOfflineWorker(payload && payload.customFilename);
-    } else if (type === 'FAST_DOWNLOAD' && payload && payload.sessionId) {
-      const s = sessions.get(payload.sessionId);
-      if (s && !s.drmProtected) {
-        exporter.fastDownloadSession(s, { customFilename: payload.customFilename || undefined });
-      }
-    } else if (type === 'CANCEL_DOWNLOAD' && payload && payload.sessionId) {
-      const s = sessions.get(payload.sessionId);
-      if (s && s.abortController) {
-        try {
-          s.abortController.abort();
-        } catch (_e) {
-          // Ignore
-        }
-      }
-    } else if (type === 'QUEUE_SAVE' && payload && payload.sessionId) {
-      const s = sessions.get(payload.sessionId);
-      if (s && !s.drmProtected) {
-        if (isSessionReady(s)) {
-          exporter.exportSession(s, {
-            trigger: 'manual-complete',
-            customFilename: payload.customFilename || undefined,
-            complete: true,
-          });
-        } else {
-          s.queuedForSave = true;
-          s.autoSaveOptOut = false;
-          s.queuedFilename = payload.customFilename || null;
-          broadcastState();
-        }
-      }
-    } else if (type === 'CANCEL_QUEUE' && payload && payload.sessionId) {
-      const s = sessions.get(payload.sessionId);
-      if (s) {
-        s.queuedForSave = false;
-        s.autoSaveOptOut = true;
-        s.queuedFilename = null;
+    } else if (type === 'FAST_DOWNLOAD' && s && !s.drmProtected) {
+      exporter.fastDownloadSession(s, { customFilename: payload.customFilename || undefined });
+    } else if (type === 'CANCEL_DOWNLOAD' && s && s.abortController) {
+      try { s.abortController.abort(); } catch (_e) {}
+    } else if (type === 'QUEUE_SAVE' && s && !s.drmProtected) {
+      if (isSessionReady(s)) {
+        exporter.exportSession(s, { trigger: 'manual-complete', customFilename: payload.customFilename || undefined, complete: true });
+      } else {
+        s.queuedForSave = true;
+        s.autoSaveOptOut = false;
+        s.queuedFilename = payload.customFilename || null;
         broadcastState();
       }
-    } else if (type === 'SAVE_SESSION' && payload && payload.sessionId) {
-      const s = sessions.get(payload.sessionId);
-      if (s) {
-        if (!payload.partial && !isSessionReady(s) && rangeInterceptor.canSessionFastDownload(s)) {
-          exporter.fastDownloadSession(s, { customFilename: payload.customFilename || undefined });
-        } else {
-          exporter.exportSession(s, {
-            trigger: payload.partial ? 'manual-partial' : 'manual',
-            customFilename: payload.customFilename || undefined,
-            complete: !payload.partial && isSessionReady(s),
-          });
-        }
+    } else if (type === 'CANCEL_QUEUE' && s) {
+      s.queuedForSave = false;
+      s.autoSaveOptOut = true;
+      s.queuedFilename = null;
+      broadcastState();
+    } else if (type === 'SAVE_SESSION' && s) {
+      if (!payload.partial && !isSessionReady(s) && rangeInterceptor.canSessionFastDownload(s)) {
+        exporter.fastDownloadSession(s, { customFilename: payload.customFilename || undefined });
+      } else {
+        exporter.exportSession(s, {
+          trigger: payload.partial ? 'manual-partial' : 'manual',
+          customFilename: payload.customFilename || undefined,
+          complete: !payload.partial && isSessionReady(s),
+        });
       }
     } else if (type === 'DOWNLOAD_RESULT' && payload) {
       exporter.resolveDownloadResult(payload);
     } else if (type === 'CLEAR_SESSIONS') {
-      for (const s of sessions.values()) releaseSessionBuffers(s);
+      for (const sess of sessions.values()) releaseSessionBuffers(sess);
       sessions.clear();
       blobUrlToSession.clear();
       rangeInterceptor.clearAll();

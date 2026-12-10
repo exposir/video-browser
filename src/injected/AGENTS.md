@@ -8,5 +8,6 @@ members:
   range-downloader.js: 字节区间去重缓存 RangeBuffer 与缺失区间并发拉取器，挂载 window.__VB_RANGE__
   range-interceptor.js: fetch/XHR 被动区间监听、0ms 内存回灌与流匹配器，挂载 window.__VB_RANGE_HOOK__
   session-exporter.js: 单/双轨 Blob 导出、Range 加速保存与离线下载编排器，挂载 window.__VB_EXPORTER__
-  mse-hook.js: MAIN 世界薄入口，挂钩 MediaSource/SourceBuffer/URL/EME 并驱动会话生命周期与桥接通信
+  dom-hooks.js: 浏览器原生 URL/MediaSource/SourceBuffer/EME 钩子与 video 元素观察器，挂载 window.__VB_DOM_HOOKS__
+  mse-hook.js: MAIN 世界薄入口，协调会话生命周期、内存配额、DRM 熔断与桥接消息路由
 protocol: "[PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md"
