@@ -1,16 +1,8 @@
 /**
- * Production pure-JS ISO BMFF (fMP4) inspector & single-file muxer.
- *
- * Responsibilities:
- * 1. Parse top-level & nested MP4 boxes (ftyp, moov, moof, mdat, sidx, styp, etc.).
- * 2. Distinguish initialization segments (ftyp/moov) from media fragments (moof+mdat).
- * 3. Extract Track Fragment Decode Time (tfdt) & timescale for seek/re-buffer deduplication.
- * 4. Detect initialization segment changes (ABR quality switches) via byte comparison.
- * 5. Merge separate fMP4 video + audio tracks into one standards-compliant fragmented MP4:
- *    - Rewrites track_ID in tkhd, trex, and tfhd (video=1, audio=2)
- *    - Updates mvhd.next_track_ID = 3
- *    - Interleaves moof+mdat fragments by decode timestamp
- *    - Renumbers mfhd sequence_number monotonically (1..N) for strict players (QuickTime/Safari)
+ * [INPUT]: 无外部运行依赖，纯 JS 处理 ISO BMFF 字节数组
+ * [OUTPUT]: 向 window.__VB_FMP4__（及 CommonJS）导出 createBoxStreamParser、inspectChunk、muxFmp4Tracks、rewriteFragmentHeaders 等盒体解析与混流接口
+ * [POS]: src/injected 的 fMP4 容器解析与音视频混流引擎；被 mse-hook.js、range-interceptor.js 与 session-exporter.js 调用
+ * [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
  */
 (function initFmp4Muxer(globalScope) {
   'use strict';

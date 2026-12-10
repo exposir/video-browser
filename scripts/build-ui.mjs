@@ -1,3 +1,9 @@
+/**
+ * [INPUT]: 依赖 esbuild、node:fs、node:path 与 src/ui 入口源码
+ * [OUTPUT]: 打包生成 src/content/floating-panel.js、src/popup/popup.js 并同步 src/popup/popup.css
+ * [POS]: scripts 的前端资源构建入口；由 npm run build:ui 调用
+ * [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
+ */
 import * as esbuild from 'esbuild';
 import fs from 'node:fs';
 import path from 'node:path';

@@ -1,3 +1,9 @@
+/**
+ * [INPUT]: 依赖 preact、@preact/signals、./store.js、./components/FloatingApp.jsx 与 ./styles/floating-panel.css
+ * [OUTPUT]: 在顶层帧挂Shadow DOM 悬浮面板并向 window.__VB_PANEL__ 暴露 configure/update/expand 控制接口
+ * [POS]: src/ui 的页面悬浮面板打包入口；经 esbuild 产出 src/content/floating-panel.js，供 bridge.js 驱动
+ * [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
+ */
 import { h, render } from 'preact';
 import { effect } from '@preact/signals';
 import { createVideoBrowserStore } from './store.js';

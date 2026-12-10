@@ -1,3 +1,9 @@
+/**
+ * [INPUT]: 依赖 preact、@preact/signals、./store.js、./components/PopupApp.jsx 及 Chrome tabs/storage/runtime API
+ * [OUTPUT]: 渲染扩展弹窗根组件并轮询当前标签页捕获会话与后台离线任务队列
+ * [POS]: src/ui 的工具栏弹窗打包入口；经 esbuild 产出 src/popup/popup.js，由 src/popup/popup.html 加载
+ * [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
+ */
 import { h, render } from 'preact';
 import { signal } from '@preact/signals';
 import { createVideoBrowserStore } from './store.js';

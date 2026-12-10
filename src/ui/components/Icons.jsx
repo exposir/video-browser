@@ -1,3 +1,9 @@
+/**
+ * [INPUT]: 依赖 preact
+ * [OUTPUT]: 导出 PlayIcon、DownloadIcon、ClockIcon、CheckIcon、CloseIcon、ChevronDownIcon、TrashIcon 与 ShieldIcon
+ * [POS]: src/ui/components 的统一矢量图标库；供 FloatingApp、PopupApp、VideoCard 与 ProgressRing 复用
+ * [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
+ */
 import { h } from 'preact';
 
 export function PlayIcon({ size = 12 }) {

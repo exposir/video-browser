@@ -1,6 +1,8 @@
 /**
- * Fine-grained reactive state store powered by @preact/signals.
- * Shared architectural pattern for both the in-page floating panel and toolbar popup.
+ * [INPUT]: 依赖 @preact/signals 的 signal、computed 与 batch
+ * [OUTPUT]: 导出 createVideoBrowserStore，提供响应式会话列表、设置、草稿文件名、折叠与提示状态
+ * [POS]: src/ui 的唯一状态核心；被 floating-panel-entry.jsx 与 popup-entry.jsx 共同实例化
+ * [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
  */
 import { signal, computed, batch } from '@preact/signals';
 

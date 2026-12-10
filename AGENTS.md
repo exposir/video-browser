@@ -296,3 +296,21 @@ reporting:
       numbering: D1、D2、D3...
       content: 不限条数，单条严控 ≤100 字；列出当下立即可执行的候选动作与优先级，关键字加粗，请哥直接输入编号拍板或继续派工
 
+
+# ==============================================================================
+# 6. GEB L1 全局地图 (project_topology)
+# ==============================================================================
+project: video-browser (v1.0.0) - Chrome MV3 单源零重复非 DRM 网页视频捕获与离线保存扩展
+stack: Chrome Extension MV3 + Pure JS (ISO BMFF/EBML/Range) + Preact 10.29.0 + @preact/signals 2.8.1 + esbuild 0.28.2 + Node.js Test Runner
+directory:
+  src/: 扩展运行源码与前端源码（5 个子目录：injected/、content/、background/、popup/、ui/）
+  scripts/: 构建打包与门禁校验脚本（build-ui.mjs、build-zip.mjs、check-gates.mjs）
+  tests/: 单元、真 ffmpeg 编解码回归与真实 Ego Browser E2E 测试套件
+  icons/: 扩展 16/48/128px PNG 图标资源
+  store/: Chrome 网上应用店上架文案与素材
+  docs/: 项目设计文档
+config:
+  manifest.json: MV3 清单，声明权限、Service Worker、MAIN/ISOLATED 双世界注入顺序与弹窗入口
+  package.json: 构建（build/build:ui）、门禁（lint）与测试（test/test:e2e）脚本入口
+
+

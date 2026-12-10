@@ -1,10 +1,8 @@
 /**
- * Video Browser — Production MV3 Service Worker.
- * - Aggregates multi-frame sessions per tab and pushes merged state to top frame.
- * - Routes cross-frame actions (SAVE, FAST_DOWNLOAD, CANCEL_DOWNLOAD, QUEUE_SAVE, CANCEL_QUEUE, OFFLINE_SAVE).
- * - Manages background Offline Save jobs:
- *   a) Direct / Range streams -> Chrome native background chrome.downloads.download (tab-independent).
- *   b) Server-pushed MSE streams (e.g. SABR) -> managed muted background tab that buffers, saves, and auto-closes.
+ * [INPUT]: 依赖 Chrome MV3 chrome.runtime、chrome.tabs、chrome.downloads 与 chrome.action API
+ * [OUTPUT]: 注册后台消息与标签页生命周期监听，聚合多帧会话、更新扩展徽标、路由跨帧动作并托管后台离线任务
+ * [POS]: src/background 的唯一后台调度中心；协调所有标签页 bridge.js 与 popup 入口之间的状态和下载指令
+ * [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
  */
 
 const tabFrames = new Map();

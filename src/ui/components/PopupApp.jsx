@@ -1,3 +1,9 @@
+/**
+ * [INPUT]: 依赖 preact、../utils/format.js、./Icons.jsx 与 ./VideoCard.jsx
+ * [OUTPUT]: 导出 PopupApp 组件，渲染全局配置项、后台离线任务队列与当前标签页视频列表
+ * [POS]: src/ui/components 的工具栏弹窗顶层视图；由 popup-entry.jsx 挂载至 #app
+ * [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
+ */
 import { h, Fragment } from 'preact';
 import { formatBytes } from '../utils/format.js';
 import { PlayIcon, TrashIcon, CheckIcon, CloseIcon } from './Icons.jsx';

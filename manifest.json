@@ -33,7 +33,10 @@
       "js": [
         "src/injected/fmp4-muxer.js",
         "src/injected/webm-parser.js",
+        "src/injected/track-buffer.js",
         "src/injected/range-downloader.js",
+        "src/injected/range-interceptor.js",
+        "src/injected/session-exporter.js",
         "src/injected/mse-hook.js"
       ],
       "run_at": "document_start",

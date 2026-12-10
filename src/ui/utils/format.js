@@ -1,3 +1,9 @@
+/**
+ * [INPUT]: 无外部依赖，纯 JS 媒体元数据格式化工具
+ * [OUTPUT]: 导出 formatBytes、formatDuration、inferFileExt 与 summarizeTracks
+ * [POS]: src/ui/utils 的唯一格式化工具模块；被 FloatingApp、PopupApp 与 VideoCard 复用
+ * [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
+ */
 export function formatBytes(bytes) {
   if (!bytes || bytes <= 0) return '0 B';
   const units = ['B', 'KB', 'MB', 'GB'];

@@ -1,12 +1,8 @@
 /**
- * Video Browser — Byte-Range Stream Tracker, Active Parallel Downloader & Local Cache Serve-Back.
- *
- * First-principles design:
- * 1. Observes media range requests (both HTTP Range headers and query-param ?range=start-end&clen=total).
- * 2. When the user clicks "立即下载", fetches ONLY the missing byte ranges at full network speed
- *    (zero re-download of already-buffered bytes), muxes/assembles, and saves immediately.
- * 3. Serves already-downloaded byte ranges back to the page's player from RAM at 0ms latency,
- *    accelerating ongoing playback buffering with zero duplicate network requests.
+ * [INPUT]: 无外部依赖，可选使用调用方传入的 fetchImpl 进行缺失区间拉取
+ * [OUTPUT]: 向 window.__VB_RANGE__（及 CommonJS）导出 RangeBuffer、parseContentRange、parseRangeHeader、parseQueryRange 与 downloadStreamComplete
+ * [POS]: src/injected 的字节区间缓存与并发补全引擎；被 range-interceptor.js 与 session-exporter.js 调用
+ * [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
  */
 (function initRangeDownloader(globalScope) {
   'use strict';

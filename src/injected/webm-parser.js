@@ -1,15 +1,8 @@
 /**
- * Production pure-JS WebM / EBML streaming reassembler & Cluster deduplicator.
- *
- * Responsibilities:
- * 1. Reassemble EBML initialization segments (EBML + Segment header + Info/Tracks)
- *    and complete WebM Clusters (0x1F43B675) across arbitrary sub-cluster SourceBuffer.appendBuffer() calls.
- * 2. Rewrite fixed-size Segment headers to same-width Unknown-Size VINTs so exported
- *    WebM files (including partial or seek-deduplicated streams) never trigger
- *    "File ended prematurely" warnings in ffmpeg or players.
- * 3. Extract Cluster Timecode (0xE7) for seek/re-buffer deduplication and monotonic ordering.
- * 4. Discard incomplete trailing Cluster bytes on export while falling back cleanly
- *    to raw chunks if non-EBML or unknown-size Cluster streams are encountered.
+ * [INPUT]: 无外部运行依赖，纯 JS 处理 EBML/WebM 字节数组
+ * [OUTPUT]: 向 window.__VB_WEBM__（及 CommonJS）导出 createWebmStreamParser、readVint、isWebm、extractClusterTimecode 与 patchSegmentSizeUnknown
+ * [POS]: src/injected 的 WebM/EBML 流式 Cluster 重组与去重引擎；被 mse-hook.js 调用，与 fmp4-muxer.js 共享流式解析契约
+ * [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
  */
 (function initWebmParser(globalScope) {
   'use strict';

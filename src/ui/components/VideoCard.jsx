@@ -1,3 +1,9 @@
+/**
+ * [INPUT]: 依赖 preact、preact/hooks、../utils/format.js 与 ./Icons.jsx
+ * [OUTPUT]: 导出 VideoCard 组件，渲染单条媒体会话的可编辑文件名、轨道标签、进度条与保存/加速/离线操作按钮
+ * [POS]: src/ui/components 的核心会话卡片；同时被 FloatingApp.jsx 与 PopupApp.jsx 复用
+ * [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
+ */
 import { h, Fragment } from 'preact';
 import { useRef } from 'preact/hooks';
 import { formatBytes, formatDuration, inferFileExt, summarizeTracks } from '../utils/format.js';

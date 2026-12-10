@@ -1,3 +1,9 @@
+/**
+ * [INPUT]: 依赖 preact、preact/hooks、../utils/format.js、./Icons.jsx、./ProgressRing.jsx 与 ./VideoCard.jsx
+ * [OUTPUT]: 导出 FloatingApp 组件，渲染可拖拽悬浮胶囊、展开列表、快捷键收起与 Toast 反馈
+ * [POS]: src/ui/components 的页内悬浮顶层视图；由 floating-panel-entry.jsx 挂载于 Shadow DOM
+ * [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
+ */
 import { h } from 'preact';
 import { useRef } from 'preact/hooks';
 import { formatBytes } from '../utils/format.js';

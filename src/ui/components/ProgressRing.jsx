@@ -1,3 +1,9 @@
+/**
+ * [INPUT]: 依赖 preact 与 ./Icons.jsx 的 CheckIcon
+ * [OUTPUT]: 导出 ProgressRing 组件，渲染环形缓冲/下载进度指示器
+ * [POS]: src/ui/components 的胶囊状态指示组件；被 FloatingApp.jsx 调用
+ * [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
+ */
 import { h } from 'preact';
 import { CheckIcon } from './Icons.jsx';
 

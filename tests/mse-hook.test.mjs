@@ -233,11 +233,17 @@ function createBrowserEnv({ title = 'Test Video: Demo/Clip', fetchImpl = null } 
   const ctx = vm.createContext(mockWindow);
   const muxerCode = fs.readFileSync(path.join(rootDir, 'src/injected/fmp4-muxer.js'), 'utf8');
   const webmCode = fs.readFileSync(path.join(rootDir, 'src/injected/webm-parser.js'), 'utf8');
+  const trackCode = fs.readFileSync(path.join(rootDir, 'src/injected/track-buffer.js'), 'utf8');
   const rangeCode = fs.readFileSync(path.join(rootDir, 'src/injected/range-downloader.js'), 'utf8');
+  const rangeHookCode = fs.readFileSync(path.join(rootDir, 'src/injected/range-interceptor.js'), 'utf8');
+  const exporterCode = fs.readFileSync(path.join(rootDir, 'src/injected/session-exporter.js'), 'utf8');
   const hookCode = fs.readFileSync(path.join(rootDir, 'src/injected/mse-hook.js'), 'utf8');
   vm.runInContext(muxerCode, ctx, { filename: 'fmp4-muxer.js' });
   vm.runInContext(webmCode, ctx, { filename: 'webm-parser.js' });
+  vm.runInContext(trackCode, ctx, { filename: 'track-buffer.js' });
   vm.runInContext(rangeCode, ctx, { filename: 'range-downloader.js' });
+  vm.runInContext(rangeHookCode, ctx, { filename: 'range-interceptor.js' });
+  vm.runInContext(exporterCode, ctx, { filename: 'session-exporter.js' });
   vm.runInContext(hookCode, ctx, { filename: 'mse-hook.js' });
   const vmWindow = vm.runInContext('window', ctx);
 

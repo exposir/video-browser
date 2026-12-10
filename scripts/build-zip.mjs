@@ -1,3 +1,9 @@
+/**
+ * [INPUT]: 依赖 node:child_process、node:fs、node:path 与根目录 manifest.json
+ * [OUTPUT]: 将 manifest.json、icons 与 src 打包为 dist/video-browser-v{version}.zip
+ * [POS]: scripts 的扩展商店发布包构建脚本；由 npm run build 调用
+ * [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
+ */
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';

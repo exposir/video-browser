@@ -1,5 +1,8 @@
 /**
- * Video Browser — Production ISOLATED world bridge.
+ * [INPUT]: 依赖 window.__VB_PANEL__（顶层帧悬浮面板接口）、chrome.runtime 与 chrome.storage.local
+ * [OUTPUT]: 在 ISOLATED 世界桥接 MAIN 世界 postMessage 与 Service Worker 消息，驱动顶层悬浮面板状态同步
+ * [POS]: src/content 的隔离世界消息中枢；连接 src/injected/mse-hook.js、src/content/floating-panel.js 与 src/background/service-worker.js
+ * [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
  */
 (function initBridge() {
   'use strict';
