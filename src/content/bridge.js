@@ -1,10 +1,5 @@
 /**
  * Video Browser — Production ISOLATED world bridge.
- *
- * - Syncs settings (including maxMemoryMB, autoSave, showFloatingPanel, panelPosition)
- *   from chrome.storage.local to MAIN world and the top-frame floating panel.
- * - Relays cross-frame merged sessions from the service worker so embedded iframe
- *   videos appear seamlessly in the top-frame floating panel.
  */
 (function initBridge() {
   'use strict';
@@ -34,28 +29,31 @@
     }
   }
 
+  function routeSessionAction(type, sessionId, extra = {}) {
+    const target = latestSessions.find((s) => s.id === sessionId);
+    const frameId = target && typeof target.frameId === 'number' ? target.frameId : 0;
+    if (frameId === 0) {
+      postToMain(type, { sessionId, ...extra });
+    } else {
+      chrome.runtime.sendMessage(
+        { type: `ROUTE_${type}`, sessionId, frameId, ...extra },
+        () => void chrome.runtime.lastError
+      );
+    }
+  }
+
   if (window === window.top && window.__VB_PANEL__) {
     window.__VB_PANEL__.configure({
-      onSave: (sessionId, opts = {}) => {
-        const target = latestSessions.find((s) => s.id === sessionId);
-        const frameId = target && typeof target.frameId === 'number' ? target.frameId : 0;
-        if (frameId === 0) {
-          postToMain('SAVE_SESSION', {
-            sessionId,
-            customFilename: opts.customFilename,
-          });
-        } else {
-          chrome.runtime.sendMessage(
-            {
-              type: 'ROUTE_SAVE_SESSION',
-              sessionId,
-              frameId,
-              customFilename: opts.customFilename,
-            },
-            () => void chrome.runtime.lastError
-          );
-        }
-      },
+      onSave: (sessionId, opts = {}) =>
+        routeSessionAction('SAVE_SESSION', sessionId, {
+          customFilename: opts.customFilename,
+          partial: Boolean(opts.partial),
+        }),
+      onQueueSave: (sessionId, opts = {}) =>
+        routeSessionAction('QUEUE_SAVE', sessionId, {
+          customFilename: opts.customFilename,
+        }),
+      onCancelQueue: (sessionId) => routeSessionAction('CANCEL_QUEUE', sessionId),
       onClear: () => {
         chrome.runtime.sendMessage({ type: 'ROUTE_CLEAR_SESSIONS' }, () => {
           void chrome.runtime.lastError;
@@ -93,7 +91,6 @@
     if (type === 'SESSIONS_UPDATE') {
       const localSessions = Array.isArray(payload.sessions) ? payload.sessions : [];
       if (window === window.top) {
-        // Optimistically update top-frame sessions before merged push arrives
         const otherFrames = latestSessions.filter(
           (s) => typeof s.frameId === 'number' && s.frameId !== 0
         );
@@ -111,6 +108,22 @@
           sessions: localSessions,
         },
         () => void chrome.runtime.lastError
+      );
+    } else if (type === 'DOWNLOAD_BLOB_URL') {
+      chrome.runtime.sendMessage(
+        {
+          type: 'DOWNLOAD_URL',
+          url: payload.url,
+          filename: payload.filename,
+        },
+        (resp) => {
+          const err = chrome.runtime.lastError;
+          postToMain('DOWNLOAD_RESULT', {
+            requestId: payload.requestId,
+            ok: !err && Boolean(resp && resp.ok),
+            error: err ? err.message : resp && resp.error,
+          });
+        }
       );
     } else if (type === 'DOWNLOAD_URL') {
       chrome.runtime.sendMessage(
@@ -135,7 +148,17 @@
       postToMain('SAVE_SESSION', {
         sessionId: msg.sessionId,
         customFilename: msg.customFilename,
+        partial: Boolean(msg.partial),
       });
+      sendResponse({ ok: true });
+    } else if (msg.type === 'QUEUE_SAVE') {
+      postToMain('QUEUE_SAVE', {
+        sessionId: msg.sessionId,
+        customFilename: msg.customFilename,
+      });
+      sendResponse({ ok: true });
+    } else if (msg.type === 'CANCEL_QUEUE') {
+      postToMain('CANCEL_QUEUE', { sessionId: msg.sessionId });
       sendResponse({ ok: true });
     } else if (msg.type === 'CLEAR_SESSIONS') {
       postToMain('CLEAR_SESSIONS');

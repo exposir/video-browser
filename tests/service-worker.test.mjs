@@ -98,11 +98,21 @@ test('service-worker merges multi-frame sessions, updates badge states, and clea
   assert.equal(resp.sessions[0].id, 's3_drm');
   assert.equal(resp.sessions[0].frameId, 1);
 
-  // Once saved -> green checkmark badge
+  // Queued for auto-save -> amber hourglass badge
   await sw.dispatchMessage(
     {
       type: 'TAB_SESSIONS_UPDATE',
-      sessions: [{ id: 's1', updatedAt: 400, drmProtected: false, saved: true }],
+      sessions: [{ id: 's1', updatedAt: 350, drmProtected: false, queuedForSave: true, savedComplete: false }],
+    },
+    { tab: { id: 7 }, frameId: 0 }
+  );
+  assert.deepEqual(sw.badgeState.get(7), { text: '⏳', color: '#d97706' });
+
+  // Once savedComplete -> green checkmark badge
+  await sw.dispatchMessage(
+    {
+      type: 'TAB_SESSIONS_UPDATE',
+      sessions: [{ id: 's1', updatedAt: 400, drmProtected: false, saved: true, savedComplete: true }],
     },
     { tab: { id: 7 }, frameId: 0 }
   );
@@ -160,4 +170,31 @@ test('service-worker pushes merged iframe sessions to top frame and routes ROUTE
   );
   assert.ok(routed, 'SAVE_SESSION routed to iframe 3');
   assert.equal(routed.msg.customFilename, 'From_Iframe');
+});
+
+test('service-worker routes ROUTE_QUEUE_SAVE and ROUTE_CANCEL_QUEUE to target iframe', async () => {
+  const sw = loadServiceWorker();
+  await sw.dispatchMessage(
+    {
+      type: 'ROUTE_QUEUE_SAVE',
+      sessionId: 'iframe_s2',
+      frameId: 5,
+      customFilename: 'Queued_Iframe',
+    },
+    { tab: { id: 11 }, frameId: 0 }
+  );
+  const queued = sw.sentTabMessages.find(
+    (m) => m.tabId === 11 && m.opts.frameId === 5 && m.msg.type === 'QUEUE_SAVE'
+  );
+  assert.ok(queued, 'QUEUE_SAVE routed to iframe 5');
+  assert.equal(queued.msg.customFilename, 'Queued_Iframe');
+
+  await sw.dispatchMessage(
+    { type: 'ROUTE_CANCEL_QUEUE', sessionId: 'iframe_s2', frameId: 5 },
+    { tab: { id: 11 }, frameId: 0 }
+  );
+  const canceled = sw.sentTabMessages.find(
+    (m) => m.tabId === 11 && m.opts.frameId === 5 && m.msg.type === 'CANCEL_QUEUE'
+  );
+  assert.ok(canceled, 'CANCEL_QUEUE routed to iframe 5');
 });

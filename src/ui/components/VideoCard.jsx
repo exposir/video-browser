@@ -1,36 +1,76 @@
 import { h, Fragment } from 'preact';
 import { useRef } from 'preact/hooks';
 import { formatBytes, formatDuration, inferFileExt, summarizeTracks } from '../utils/format.js';
-import { DownloadIcon, CheckIcon, ShieldIcon } from './Icons.jsx';
+import { DownloadIcon, CheckIcon, ShieldIcon, ClockIcon } from './Icons.jsx';
 
 export function VideoCard({
   session,
   filenameValue,
   onFilenameChange,
   onSave,
+  onQueueSave,
+  onCancelQueue,
   editable = true,
 }) {
   const inputRef = useRef(null);
-  const pct = Math.min(100, Math.round((session.bufferedRatio || 0) * 100));
-  const isReady = Boolean(session.ended || pct >= 98);
+  const ratio = session.bufferedRatio || 0;
+  const pct = Math.min(100, Math.round(ratio * 100));
+  const isReady = Boolean(
+    session.type === 'direct' || session.ended || ratio >= 0.985 || session.memoryCapped
+  );
+  const isQueued = Boolean(session.queuedForSave && !isReady);
+  const isSavedComplete = Boolean(session.savedComplete);
+  const isPartialExported = Boolean(session.saved && !session.savedComplete);
   const ext = inferFileExt(session);
   const trackSummary = summarizeTracks(session);
 
-  const handleSave = (e) => {
-    if (e) e.stopPropagation();
+  const getFilename = () => {
     const liveVal = inputRef.current ? inputRef.current.value : filenameValue;
-    const customFilename = (liveVal || session.title || '').trim();
-    onSave(session.id, { customFilename });
+    return (liveVal || session.title || '').trim();
+  };
+
+  const handlePrimaryClick = (e) => {
+    if (e) e.stopPropagation();
+    const customFilename = getFilename();
+    if (!isReady) {
+      if (isQueued) {
+        if (onCancelQueue) onCancelQueue(session.id);
+      } else if (onQueueSave) {
+        onQueueSave(session.id, { customFilename });
+      }
+      return;
+    }
+    onSave(session.id, {
+      customFilename,
+      partial: Boolean(session.memoryCapped && !session.ended && ratio < 0.985),
+    });
+  };
+
+  const handlePartialExport = (e) => {
+    if (e) e.stopPropagation();
+    onSave(session.id, { customFilename: getFilename(), partial: true });
   };
 
   const handleKeyDown = (e) => {
     e.stopPropagation();
     if (e.key === 'Enter' && !session.drmProtected) {
-      handleSave();
+      handlePrimaryClick();
     } else if (e.key === 'Escape') {
       e.target.blur();
     }
   };
+
+  const statusText = session.memoryCapped
+    ? '已达内存上限 · 可导出当前片段'
+    : session.type === 'direct'
+      ? '直链就绪 · 可直接保存'
+      : session.ended
+        ? '播放完成 · 可完整保存'
+        : ratio >= 0.985
+          ? '已完整缓存 · 可保存'
+          : isQueued
+            ? `已预约 · 缓冲 ${pct}% 后自动保存`
+            : `正在缓冲 ${pct}%`;
 
   return (
     <div class={`vb-card ${session.drmProtected ? 'is-drm' : ''}`}>
@@ -68,8 +108,14 @@ export function VideoCard({
         {!session.drmProtected && session.memoryCapped && (
           <span class="vb-tag is-warn">已达内存上限</span>
         )}
-        {!session.drmProtected && session.saved && (
-          <span class="vb-tag is-ready">已保存</span>
+        {!session.drmProtected && isQueued && (
+          <span class="vb-tag is-warn">待缓存完自动保存</span>
+        )}
+        {!session.drmProtected && isSavedComplete && (
+          <span class="vb-tag is-ready">已完整保存</span>
+        )}
+        {!session.drmProtected && isPartialExported && (
+          <span class="vb-tag is-partial">已导出片段</span>
         )}
       </div>
 
@@ -77,39 +123,63 @@ export function VideoCard({
         <>
           <div class="vb-bar-track">
             <div
-              class={`vb-bar-fill ${isReady || session.saved ? 'is-done' : ''}`}
-              style={{ width: `${pct}%` }}
+              class={`vb-bar-fill ${isReady || isSavedComplete ? 'is-done' : isQueued ? 'is-queued' : ''}`}
+              style={{ width: `${session.type === 'direct' ? 100 : pct}%` }}
             />
           </div>
 
-          <div class="vb-card-foot">
-            <span class="vb-status">
-              {session.memoryCapped
-                ? '已停止继续缓冲 · 可保存当前片段'
-                : session.ended
-                  ? '播放完成 · 可保存'
-                  : pct >= 98
-                    ? '已完整缓存'
-                    : `已缓冲 ${pct}%`}
-            </span>
+          {session.lastError && (
+            <div class="vb-error">下载未成功：{session.lastError}</div>
+          )}
 
-            <button
-              type="button"
-              class={`vb-primary-btn ${session.saved ? 'is-saved' : ''}`}
-              data-action="save-session"
-              data-session-id={session.id}
-              disabled={Boolean(session.saving)}
-              onClick={handleSave}
-            >
-              {session.saved ? <CheckIcon size={13} /> : <DownloadIcon size={13} />}
-              <span>
-                {session.saving
-                  ? '保存中...'
-                  : session.saved
-                    ? '已保存 · 再存一份'
-                    : '保存到本地'}
-              </span>
-            </button>
+          <div class="vb-card-foot">
+            <span class="vb-status">{statusText}</span>
+
+            <div class="vb-card-actions">
+              {!isReady && session.totalBytes > 0 && (
+                <button
+                  type="button"
+                  class="vb-ghost-btn"
+                  data-action="save-partial"
+                  data-session-id={session.id}
+                  disabled={Boolean(session.saving)}
+                  title="仅导出目前已缓冲的部分片段"
+                  onClick={handlePartialExport}
+                >
+                  导出片段
+                </button>
+              )}
+
+              <button
+                type="button"
+                class={`vb-primary-btn ${isSavedComplete ? 'is-saved' : isQueued ? 'is-queued' : ''}`}
+                data-action={isReady ? 'save-session' : isQueued ? 'cancel-queue' : 'queue-save'}
+                data-session-id={session.id}
+                disabled={Boolean(session.saving)}
+                onClick={handlePrimaryClick}
+              >
+                {session.saving ? (
+                  <DownloadIcon size={13} />
+                ) : isReady ? (
+                  isSavedComplete ? <CheckIcon size={13} /> : <DownloadIcon size={13} />
+                ) : (
+                  <ClockIcon size={13} />
+                )}
+                <span>
+                  {session.saving
+                    ? '保存中...'
+                    : isReady
+                      ? isSavedComplete
+                        ? '已完整保存 · 再存'
+                        : session.memoryCapped
+                          ? '导出已缓冲片段'
+                          : '保存完整视频'
+                      : isQueued
+                        ? '已预约 · 取消'
+                        : '缓存完自动保存'}
+                </span>
+              </button>
+            </div>
           </div>
         </>
       )}

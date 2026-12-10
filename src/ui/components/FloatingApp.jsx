@@ -1,7 +1,15 @@
 import { h } from 'preact';
 import { useRef } from 'preact/hooks';
 import { formatBytes } from '../utils/format.js';
-import { PlayIcon, DownloadIcon, CheckIcon, CloseIcon, TrashIcon, ChevronDownIcon } from './Icons.jsx';
+import {
+  PlayIcon,
+  DownloadIcon,
+  CheckIcon,
+  ClockIcon,
+  CloseIcon,
+  TrashIcon,
+  ChevronDownIcon,
+} from './Icons.jsx';
 import { ProgressRing } from './ProgressRing.jsx';
 import { VideoCard } from './VideoCard.jsx';
 
@@ -27,15 +35,30 @@ export function FloatingApp({ store, actions, onDragEnd }) {
   const toastMsg = store.toast.value;
   const settings = store.settings.value;
 
-  const pct = Math.min(100, Math.round((primary.bufferedRatio || 0) * 100));
-  const isReady = Boolean(primary.ended || pct >= 98);
+  const ratio = primary.bufferedRatio || 0;
+  const pct = Math.min(100, Math.round(ratio * 100));
+  const isReady = Boolean(
+    primary.type === 'direct' || primary.ended || ratio >= 0.985 || primary.memoryCapped
+  );
+  const isQueued = Boolean(primary.queuedForSave && !isReady);
+  const isSavedComplete = Boolean(primary.savedComplete);
   const sizeStr = primary.totalBytes > 0 ? formatBytes(primary.totalBytes) : '直链视频';
 
   const handleSaveWithToast = (sessionId, opts = {}) => {
     const target = store.sessions.value.find((s) => s.id === sessionId);
     const name = opts.customFilename || (target ? store.getEffectiveName(target) : '视频');
     actions.onSave(sessionId, opts);
-    store.showToast(`已开始保存：${name}`);
+    store.showToast(opts.partial ? `已导出片段：${name}` : `已触发保存：${name}`);
+  };
+
+  const handleQueueWithToast = (sessionId, opts = {}) => {
+    actions.onQueueSave(sessionId, opts);
+    store.showToast('已预约：缓存完将自动保存到本地');
+  };
+
+  const handleCancelQueueWithToast = (sessionId) => {
+    actions.onCancelQueue(sessionId);
+    store.showToast('已取消预约保存');
   };
 
   const onPointerDown = (e) => {
@@ -156,6 +179,8 @@ export function FloatingApp({ store, actions, onDragEnd }) {
                 filenameValue={store.getEffectiveName(s)}
                 onFilenameChange={(id, val) => store.setDraftName(id, val)}
                 onSave={handleSaveWithToast}
+                onQueueSave={handleQueueWithToast}
+                onCancelQueue={handleCancelQueueWithToast}
                 editable
               />
             ))}
@@ -170,7 +195,7 @@ export function FloatingApp({ store, actions, onDragEnd }) {
                 onChange={(e) => actions.onToggleSetting('autoSave', e.currentTarget.checked)}
               />
               <span class="vb-switch-track" />
-              <span>缓存完自动下载</span>
+              <span>全局缓存完自动下载</span>
             </label>
             <span class="vb-foot-hint">单源零重复 · 拖拽胶囊</span>
           </div>
@@ -187,11 +212,23 @@ export function FloatingApp({ store, actions, onDragEnd }) {
         onPointerUp={onPointerUp}
         onPointerCancel={onPointerUp}
       >
-        <ProgressRing percent={pct} ready={isReady} saved={Boolean(primary.saved)} size={28} />
+        <ProgressRing
+          percent={primary.type === 'direct' ? 100 : pct}
+          ready={isReady}
+          saved={isSavedComplete}
+          queued={isQueued}
+          size={28}
+        />
 
         <div class="vb-pill-text">
           <span class="vb-pill-main">
-            {primary.saved ? '已保存到本地' : isReady ? '视频已就绪' : `正在缓冲 ${pct}%`}
+            {isSavedComplete
+              ? '已完整保存'
+              : isQueued
+                ? `已预约 · 缓冲 ${pct}%`
+                : isReady
+                  ? '视频已就绪'
+                  : `正在缓冲 ${pct}%`}
           </span>
           <span class="vb-pill-sub">
             {capturable.length > 1 ? `${sizeStr} · 共 ${capturable.length} 个` : sizeStr}
@@ -200,19 +237,39 @@ export function FloatingApp({ store, actions, onDragEnd }) {
 
         <button
           type="button"
-          class={`vb-pill-dl ${primary.saved ? 'is-saved' : ''}`}
+          class={`vb-pill-dl ${isSavedComplete ? 'is-saved' : isQueued ? 'is-queued' : ''}`}
           data-action="quick-save"
           disabled={Boolean(primary.saving)}
           onClick={(e) => {
             e.stopPropagation();
-            const customFilename = (store.draftNames.value[primary.id] || '').trim();
-            handleSaveWithToast(primary.id, {
-              customFilename: customFilename || undefined,
-            });
+            const customFilename = (store.draftNames.value[primary.id] || '').trim() || undefined;
+            if (!isReady) {
+              if (isQueued) {
+                handleCancelQueueWithToast(primary.id);
+              } else {
+                handleQueueWithToast(primary.id, { customFilename });
+              }
+            } else {
+              handleSaveWithToast(primary.id, { customFilename });
+            }
           }}
         >
-          {primary.saved ? <CheckIcon size={12} /> : <DownloadIcon size={12} />}
-          <span>{primary.saving ? '保存中' : primary.saved ? '已保存' : '下载'}</span>
+          {isReady ? (
+            isSavedComplete ? <CheckIcon size={12} /> : <DownloadIcon size={12} />
+          ) : (
+            <ClockIcon size={12} />
+          )}
+          <span>
+            {primary.saving
+              ? '保存中'
+              : isReady
+                ? isSavedComplete
+                  ? '已保存'
+                  : '保存'
+                : isQueued
+                  ? '已预约'
+                  : '缓存完保存'}
+          </span>
         </button>
 
         <button

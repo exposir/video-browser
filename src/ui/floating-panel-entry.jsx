@@ -15,6 +15,8 @@ import panelStyles from './styles/floating-panel.css';
 
   let actions = {
     onSave: () => {},
+    onQueueSave: () => {},
+    onCancelQueue: () => {},
     onClear: () => {},
     onToggleSetting: () => {},
   };
@@ -62,6 +64,8 @@ import panelStyles from './styles/floating-panel.css';
         store={store}
         actions={{
           onSave: (id, opts) => actions.onSave(id, opts),
+          onQueueSave: (id, opts) => actions.onQueueSave(id, opts),
+          onCancelQueue: (id) => actions.onCancelQueue(id),
           onClear: () => actions.onClear(),
           onToggleSetting: (k, v) => actions.onToggleSetting(k, v),
         }}
@@ -81,8 +85,6 @@ import panelStyles from './styles/floating-panel.css';
     mountEl = null;
   }
 
-  // Mount/unmount Shadow DOM host reactively ONLY when visibility flips!
-  // While mounted, Preact + Signals diffs individual nodes in place (60fps smooth transitions).
   effect(() => {
     const visible = store.shouldShowFloating.value;
     if (visible) {

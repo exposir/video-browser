@@ -150,7 +150,7 @@ try {
   assert.equal(parsed.mseBeforeClick.hasPanelHost, true);
   assert.ok(parsed.mseBeforeClick.pillText.includes('视频已就绪'));
   assert.equal(parsed.msePanelInfo.originalName, 'VB_E2E_MSE_SYNTHETIC');
-  assert.equal(parsed.msePanelInfo.btnTextBefore, '保存到本地');
+  assert.equal(parsed.msePanelInfo.btnTextBefore, '保存完整视频');
   assert.equal(parsed.iframeSaved, true);
   assert.equal(parsed.directClicked, true);
 

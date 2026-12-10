@@ -48,17 +48,37 @@ chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
   setInterval(refreshSessions, 1000);
 });
 
+function sendToSessionFrame(sessionId, payload) {
+  if (activeTabId == null) return;
+  const s = store.sessions.value.find((item) => item.id === sessionId);
+  const frameId = s && typeof s.frameId === 'number' ? s.frameId : 0;
+  chrome.tabs.sendMessage(activeTabId, payload, { frameId }, () => {
+    void chrome.runtime.lastError;
+    setTimeout(refreshSessions, 120);
+  });
+}
+
 const actions = {
   onSave(sessionId, opts = {}) {
-    if (activeTabId == null) return;
-    const s = store.sessions.value.find((item) => item.id === sessionId);
-    const frameId = s && typeof s.frameId === 'number' ? s.frameId : 0;
-    chrome.tabs.sendMessage(
-      activeTabId,
-      { type: 'SAVE_SESSION', sessionId, customFilename: opts.customFilename },
-      { frameId },
-      () => void chrome.runtime.lastError
-    );
+    sendToSessionFrame(sessionId, {
+      type: 'SAVE_SESSION',
+      sessionId,
+      customFilename: opts.customFilename,
+      partial: Boolean(opts.partial),
+    });
+  },
+  onQueueSave(sessionId, opts = {}) {
+    sendToSessionFrame(sessionId, {
+      type: 'QUEUE_SAVE',
+      sessionId,
+      customFilename: opts.customFilename,
+    });
+  },
+  onCancelQueue(sessionId) {
+    sendToSessionFrame(sessionId, {
+      type: 'CANCEL_QUEUE',
+      sessionId,
+    });
   },
   onClear() {
     if (activeTabId == null) return;
@@ -71,10 +91,10 @@ const actions = {
     store.setSettings({ [key]: val });
     chrome.storage.local.set({ [key]: val });
   },
+  onReloadTab() {
+    if (activeTabId == null) return;
+    chrome.tabs.reload(activeTabId, {}, () => window.close());
+  },
 };
 
-actions.onReloadTab = () => {
-  if (activeTabId == null) return;
-  chrome.tabs.reload(activeTabId, {}, () => window.close());
-};
 render(<PopupApp store={store} actions={actions} needsReload={needsReload} />, document.getElementById('app'));

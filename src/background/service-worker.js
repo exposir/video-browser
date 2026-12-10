@@ -1,15 +1,8 @@
 /**
  * Video Browser — Production Background Service Worker (MV3).
- *
- * - Aggregates captured video sessions across all frames (top frame + iframes) per tab.
- * - Pushes merged tab sessions back to frame 0 so the top-frame floating panel
- *   can display and save embedded iframe videos seamlessly.
- * - Routes SAVE_SESSION / CLEAR_SESSIONS to the exact target frameId.
- * - Manages toolbar badge state and chrome.downloads fallback for CORS direct URLs.
  */
 'use strict';
 
-// Map<tabId, Map<frameId, Session[]>>
 const tabFrameSessions = new Map();
 
 function getMergedTabSessions(tabId) {
@@ -34,9 +27,10 @@ function updateBadge(tabId) {
     return;
   }
 
-  const anySaved = capturable.some((s) => s.saved);
-  const text = anySaved ? '✓' : String(capturable.length);
-  const color = anySaved ? '#16a34a' : '#2563eb';
+  const anyCompleteSaved = capturable.some((s) => s.savedComplete || s.saved);
+  const anyQueued = capturable.some((s) => s.queuedForSave);
+  const text = anyCompleteSaved ? '✓' : anyQueued ? '⏳' : String(capturable.length);
+  const color = anyCompleteSaved ? '#16a34a' : anyQueued ? '#d97706' : '#2563eb';
   chrome.action.setBadgeText({ tabId, text });
   chrome.action.setBadgeBackgroundColor({ tabId, color });
 }
@@ -48,9 +42,7 @@ function pushMergedToTopFrame(tabId) {
     tabId,
     { type: 'MERGED_SESSIONS_PUSH', sessions: merged },
     { frameId: 0 },
-    () => {
-      void chrome.runtime.lastError;
-    }
+    () => void chrome.runtime.lastError
   );
 }
 
@@ -78,20 +70,26 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     return;
   }
 
-  if (msg.type === 'ROUTE_SAVE_SESSION' && sender.tab && sender.tab.id != null) {
+  if (
+    (msg.type === 'ROUTE_SAVE_SESSION' ||
+      msg.type === 'ROUTE_QUEUE_SAVE' ||
+      msg.type === 'ROUTE_CANCEL_QUEUE') &&
+    sender.tab &&
+    sender.tab.id != null
+  ) {
     const tabId = sender.tab.id;
     const targetFrameId = msg.frameId ?? 0;
+    const innerType = msg.type.replace(/^ROUTE_/, '');
     chrome.tabs.sendMessage(
       tabId,
       {
-        type: 'SAVE_SESSION',
+        type: innerType,
         sessionId: msg.sessionId,
         customFilename: msg.customFilename,
+        partial: msg.partial,
       },
       { frameId: targetFrameId },
-      () => {
-        void chrome.runtime.lastError;
-      }
+      () => void chrome.runtime.lastError
     );
     sendResponse({ ok: true });
     return;

@@ -1,7 +1,7 @@
 import { h } from 'preact';
 import { CheckIcon } from './Icons.jsx';
 
-export function ProgressRing({ percent = 0, ready = false, saved = false, size = 26 }) {
+export function ProgressRing({ percent = 0, ready = false, saved = false, queued = false, size = 26 }) {
   const stroke = 2.5;
   const radius = (size - stroke) / 2;
   const circumference = 2 * Math.PI * radius;
@@ -10,7 +10,10 @@ export function ProgressRing({ percent = 0, ready = false, saved = false, size =
   const done = saved || ready;
 
   return (
-    <div class={`vb-ring ${done ? 'is-done' : ''}`} style={{ width: `${size}px`, height: `${size}px` }}>
+    <div
+      class={`vb-ring ${done ? 'is-done' : queued ? 'is-queued' : ''}`}
+      style={{ width: `${size}px`, height: `${size}px` }}
+    >
       <svg width={size} height={size} viewBox={`0 0 ${size} ${size}`}>
         <circle
           class="vb-ring-track"

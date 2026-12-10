@@ -45,7 +45,7 @@ export function PopupApp({ store, actions, needsReload }) {
         </label>
 
         <label class="vb-setting-row">
-          <span>缓存完自动保存（默认手动）</span>
+          <span>全局缓存完自动保存</span>
           <span class="vb-switch-wrap">
             <input
               type="checkbox"
@@ -108,6 +108,8 @@ export function PopupApp({ store, actions, needsReload }) {
               filenameValue={store.getEffectiveName(s)}
               onFilenameChange={(id, val) => store.setDraftName(id, val)}
               onSave={(id, opts) => actions.onSave(id, opts)}
+              onQueueSave={(id, opts) => actions.onQueueSave(id, opts)}
+              onCancelQueue={(id) => actions.onCancelQueue(id)}
               editable
             />
           ))

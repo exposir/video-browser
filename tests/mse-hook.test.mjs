@@ -206,6 +206,20 @@ function createBrowserEnv({ title = 'Test Video: Demo/Clip', fetchImpl = null } 
     },
     postMessage(data) {
       postedMessages.push(data);
+      if (data && data.source === 'video-browser-main' && data.type === 'DOWNLOAD_BLOB_URL') {
+        const { url, filename, requestId } = data.payload || {};
+        const blob = blobRegistry.get(url);
+        downloadedBlobs.push({
+          filename,
+          href: url,
+          size: blob ? blob.size : 0,
+          type: blob ? blob.type : '',
+          blob,
+        });
+        setTimeout(() => {
+          sendBridgeMessage('DOWNLOAD_RESULT', { requestId, ok: true });
+        }, 0);
+      }
     },
   };
   mockWindow.window = mockWindow;
@@ -538,4 +552,66 @@ test('SPA async document.title update is captured before save and CLEAR_SESSIONS
   env.sendBridgeMessage('CLEAR_SESSIONS');
   sessions = env.getLatestSessions();
   assert.equal(sessions.length, 0);
+});
+
+test('QUEUE_SAVE arms auto-save while buffering, CANCEL_QUEUE disarms, and partial export keeps savedComplete=false', async () => {
+  const env = createBrowserEnv({ title: 'Long YouTube Talk' });
+  env.sendBridgeMessage('SETTINGS_UPDATE', {
+    autoSave: false,
+    autoMuxFmp4: true,
+    minSizeBytes: 100,
+  });
+
+  const ms = new env.window.MediaSource();
+  const blobUrl = env.window.URL.createObjectURL(ms);
+  const video = new env.window.HTMLMediaElement();
+  video.src = blobUrl;
+  video.currentSrc = blobUrl;
+  video.duration = 100;
+  env.videos.push(video);
+
+  const vBuf = ms.addSourceBuffer('video/mp4; codecs="avc1.64001f"');
+  vBuf.appendBuffer(makeInitSegment(1, 90000));
+  vBuf.appendBuffer(makeFragment(1, 0, 300));
+  video.setBuffered([[0, 10]]);
+  video.dispatchEvent('progress');
+
+  env.sendBridgeMessage('REQUEST_STATE');
+  let sessions = env.getLatestSessions();
+  assert.equal(sessions.length, 1);
+  const sid = sessions[0].id;
+
+  // Arm QUEUE_SAVE while at 10% -> must NOT download yet
+  env.sendBridgeMessage('QUEUE_SAVE', { sessionId: sid, customFilename: 'Queued_Talk' });
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(env.downloadedBlobs.length, 0);
+  sessions = env.getLatestSessions();
+  assert.equal(sessions[0].queuedForSave, true);
+
+  // Cancel queue -> disarms cleanly
+  env.sendBridgeMessage('CANCEL_QUEUE', { sessionId: sid });
+  sessions = env.getLatestSessions();
+  assert.equal(sessions[0].queuedForSave, false);
+
+  // Explicit partial export at 10% -> downloads clip, marks saved=true but savedComplete=false
+  env.sendBridgeMessage('SAVE_SESSION', { sessionId: sid, customFilename: 'Partial_Clip', partial: true });
+  await new Promise((r) => setTimeout(r, 25));
+  assert.equal(env.downloadedBlobs.length, 1);
+  assert.equal(env.downloadedBlobs[0].filename, 'Partial_Clip.mp4');
+  sessions = env.getLatestSessions();
+  assert.equal(sessions[0].saved, true);
+  assert.equal(sessions[0].savedComplete, false);
+
+  // Re-arm QUEUE_SAVE and finish buffering -> auto-saves complete file with savedComplete=true
+  env.sendBridgeMessage('QUEUE_SAVE', { sessionId: sid, customFilename: 'Full_Talk' });
+  vBuf.appendBuffer(makeFragment(1, 90000, 300));
+  video.setBuffered([[0, 100]]);
+  video.dispatchEvent('progress');
+  await new Promise((r) => setTimeout(r, 25));
+
+  assert.equal(env.downloadedBlobs.length, 2);
+  assert.equal(env.downloadedBlobs[1].filename, 'Full_Talk.mp4');
+  sessions = env.getLatestSessions();
+  assert.equal(sessions[0].queuedForSave, false);
+  assert.equal(sessions[0].savedComplete, true);
 });
