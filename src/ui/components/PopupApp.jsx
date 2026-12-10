@@ -87,11 +87,11 @@ export function PopupApp({ store, actions, needsReload, offlineJobs }) {
               actions.onToggleSetting('maxMemoryMB', Number(e.currentTarget.value))
             }
           >
+            <option value="0">无限制</option>
             <option value="512">512 MB</option>
             <option value="1024">1 GB</option>
             <option value="2048">2 GB</option>
             <option value="4096">4 GB</option>
-            <option value="0">不限制</option>
           </select>
         </label>
       </section>
