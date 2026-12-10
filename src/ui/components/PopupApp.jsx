@@ -76,14 +76,16 @@ export function PopupApp({ store, actions, needsReload, offlineJobs }) {
           <span>单标签页缓冲内存上限</span>
           <select
             class="vb-select"
-            value={String(settings.maxMemoryMB || 512)}
+            value={String(settings.maxMemoryMB ?? 1024)}
             onChange={(e) =>
-              actions.onToggleSetting('maxMemoryMB', Number(e.currentTarget.value) || 512)
+              actions.onToggleSetting('maxMemoryMB', Number(e.currentTarget.value))
             }
           >
-            <option value="256">256 MB</option>
             <option value="512">512 MB</option>
-            <option value="1024">1024 MB</option>
+            <option value="1024">1 GB</option>
+            <option value="2048">2 GB</option>
+            <option value="4096">4 GB</option>
+            <option value="0">不限制</option>
           </select>
         </label>
       </section>

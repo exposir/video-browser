@@ -48,7 +48,8 @@
   }
 
   function getMaxMemoryBytes() {
-    const mb = Number(settings.maxMemoryMB) || 512;
+    if (settings.maxMemoryMB === 0) return Infinity;
+    const mb = Number(settings.maxMemoryMB) || 1024;
     return Math.max(64, mb) * 1024 * 1024;
   }
 
