@@ -28,6 +28,7 @@
   };
 
   let sessionSeq = 0;
+  let offlineWorkerFilename = null;
   let downloadReqSeq = 0;
   const msToSession = new WeakMap();
   const sbToMeta = new WeakMap();
@@ -223,8 +224,8 @@
       endOfStreamCalled: false,
       duration: 0,
       bufferedRatio: 0,
-      queuedForSave: Boolean(settings.autoSave),
-      queuedFilename: null,
+      queuedForSave: Boolean(settings.autoSave || offlineWorkerFilename),
+      queuedFilename: offlineWorkerFilename || null,
       autoSaveOptOut: false,
       downloading: false,
       downloadRatio: 0,
@@ -260,8 +261,8 @@
       endOfStreamCalled: false,
       duration: Number.isFinite(videoEl.duration) ? videoEl.duration : 0,
       bufferedRatio: 0,
-      queuedForSave: Boolean(settings.autoSave),
-      queuedFilename: null,
+      queuedForSave: Boolean(settings.autoSave || offlineWorkerFilename),
+      queuedFilename: offlineWorkerFilename || null,
       autoSaveOptOut: false,
       downloading: false,
       downloadRatio: 0,
@@ -1520,6 +1521,111 @@
     );
   }
 
+
+  function offlineSaveSession(session, opts = {}) {
+    if (!session || session.drmProtected) return;
+    const baseName = sanitizeFilename(opts.customFilename || session.title || getPageTitle());
+
+    // Case 1: Direct <video src> -> hand off to Chrome native background download (close tab anytime)
+    if (session.type === 'direct' && session.srcUrl) {
+      const ext = getExtensionFromMime('', 'video');
+      window.postMessage(
+        {
+          source: MSG_FROM_MAIN,
+          type: 'OFFLINE_DOWNLOAD_URLS',
+          payload: {
+            title: baseName,
+            items: [{ url: session.srcUrl, filename: `${baseName}.${ext}` }],
+          },
+        },
+        '*'
+      );
+      session.saved = true;
+      session.savedComplete = true;
+      session.savedTrigger = 'offline-native';
+      broadcastState();
+      return;
+    }
+
+    // Case 2: Standard byte-range streams -> hand off full URLs to Chrome native background download
+    const matched = getMatchedRangeStreams(session);
+    if (RANGE && matched.video && matched.video.totalLength > 0) {
+      const items = [];
+      const buildFullUrl = (st) =>
+        st.mode === 'query-range'
+          ? RANGE.buildQueryRangeUrl(st.templateUrl, 0, st.totalLength - 1)
+          : st.templateUrl;
+
+      if (matched.audio && matched.audio.totalLength > 0) {
+        const vExt = getExtensionFromMime(matched.video.mimeType, 'video');
+        const aExt = getExtensionFromMime(matched.audio.mimeType, 'audio');
+        items.push({ url: buildFullUrl(matched.video), filename: `${baseName}_video.${vExt}` });
+        items.push({ url: buildFullUrl(matched.audio), filename: `${baseName}_audio.${aExt}` });
+      } else {
+        const vExt = getExtensionFromMime(matched.video.mimeType, 'video');
+        items.push({ url: buildFullUrl(matched.video), filename: `${baseName}.${vExt}` });
+      }
+
+      window.postMessage(
+        {
+          source: MSG_FROM_MAIN,
+          type: 'OFFLINE_DOWNLOAD_URLS',
+          payload: { title: baseName, items },
+        },
+        '*'
+      );
+      session.saved = true;
+      session.savedComplete = true;
+      session.savedTrigger = 'offline-native';
+      broadcastState();
+      return;
+    }
+
+    // Case 3: Server-pushed / SABR MSE stream -> launch managed muted background tab
+    window.postMessage(
+      {
+        source: MSG_FROM_MAIN,
+        type: 'START_OFFLINE_TAB',
+        payload: {
+          pageUrl: session.pageUrl || location.href,
+          title: baseName,
+          sessionId: session.id,
+        },
+      },
+      '*'
+    );
+  }
+
+  function startOfflineWorker(customFilename) {
+    offlineWorkerFilename = sanitizeFilename(customFilename || getPageTitle());
+    for (const s of sessions.values()) {
+      if (!s.drmProtected && !s.savedComplete) {
+        s.queuedForSave = true;
+        s.autoSaveOptOut = false;
+        s.queuedFilename = offlineWorkerFilename;
+      }
+    }
+    const kickVideos = () => {
+      const videos = document.querySelectorAll('video');
+      for (const v of videos) {
+        try {
+          v.muted = true;
+          if (v.playbackRate < 2) v.playbackRate = 2;
+          if (v.paused && !v.ended) {
+            const p = v.play();
+            if (p && typeof p.catch === 'function') p.catch(() => {});
+          }
+        } catch (_e) {
+          // Ignore autoplay restrictions
+        }
+      }
+    };
+    kickVideos();
+    setTimeout(kickVideos, 1500);
+    setTimeout(kickVideos, 4000);
+    broadcastState();
+  }
+
   window.addEventListener('message', (event) => {
     if (event.source !== window || !event.data) return;
     if (event.data.source !== MSG_FROM_BRIDGE) return;
@@ -1542,6 +1648,13 @@
     } else if (type === 'REQUEST_STATE') {
       scanVideos();
       broadcastState();
+    } else if (type === 'OFFLINE_SAVE' && payload && payload.sessionId) {
+      const s = sessions.get(payload.sessionId);
+      if (s && !s.drmProtected) {
+        offlineSaveSession(s, { customFilename: payload.customFilename || undefined });
+      }
+    } else if (type === 'START_OFFLINE_WORKER') {
+      startOfflineWorker(payload && payload.customFilename);
     } else if (type === 'FAST_DOWNLOAD' && payload && payload.sessionId) {
       const s = sessions.get(payload.sessionId);
       if (s && !s.drmProtected) {

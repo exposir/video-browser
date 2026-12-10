@@ -12,13 +12,14 @@ const DEFAULT_SETTINGS = {
 
 const store = createVideoBrowserStore(DEFAULT_SETTINGS);
 const needsReload = signal(false);
+const offlineJobs = signal([]);
 let activeTabId = null;
 
 function refreshSessions() {
-  if (activeTabId == null) return;
   chrome.runtime.sendMessage({ type: 'GET_TAB_SESSIONS', tabId: activeTabId }, (resp) => {
     if (chrome.runtime.lastError) return;
     store.setSessions((resp && resp.sessions) || []);
+    offlineJobs.value = (resp && resp.offlineJobs) || [];
   });
 }
 
@@ -35,15 +36,16 @@ chrome.storage.onChanged.addListener((_changes, area) => {
 
 chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
   const tab = tabs && tabs[0];
-  if (!tab || tab.id == null) return;
-  activeTabId = tab.id;
-  chrome.tabs.sendMessage(activeTabId, { type: 'REQUEST_STATE' }, () => {
-    if (chrome.runtime.lastError) {
-      needsReload.value = true;
-    } else {
-      needsReload.value = false;
-    }
-  });
+  if (tab && tab.id != null) {
+    activeTabId = tab.id;
+    chrome.tabs.sendMessage(activeTabId, { type: 'REQUEST_STATE' }, () => {
+      if (chrome.runtime.lastError) {
+        needsReload.value = true;
+      } else {
+        needsReload.value = false;
+      }
+    });
+  }
   refreshSessions();
   setInterval(refreshSessions, 1000);
 });
@@ -54,7 +56,7 @@ function sendToSessionFrame(sessionId, payload) {
   const frameId = s && typeof s.frameId === 'number' ? s.frameId : 0;
   chrome.tabs.sendMessage(activeTabId, payload, { frameId }, () => {
     void chrome.runtime.lastError;
-    setTimeout(refreshSessions, 120);
+    setTimeout(refreshSessions, 150);
   });
 }
 
@@ -78,6 +80,25 @@ const actions = {
     sendToSessionFrame(sessionId, {
       type: 'CANCEL_DOWNLOAD',
       sessionId,
+    });
+  },
+  onOfflineSave(sessionId, opts = {}) {
+    sendToSessionFrame(sessionId, {
+      type: 'OFFLINE_SAVE',
+      sessionId,
+      customFilename: opts.customFilename,
+    });
+  },
+  onCancelOfflineJob(tabId) {
+    chrome.runtime.sendMessage({ type: 'CANCEL_OFFLINE_JOB', tabId }, () => {
+      void chrome.runtime.lastError;
+      refreshSessions();
+    });
+  },
+  onClearOfflineJobs() {
+    chrome.runtime.sendMessage({ type: 'CLEAR_COMPLETED_OFFLINE_JOBS' }, () => {
+      void chrome.runtime.lastError;
+      refreshSessions();
     });
   },
   onQueueSave(sessionId, opts = {}) {
@@ -110,4 +131,7 @@ const actions = {
   },
 };
 
-render(<PopupApp store={store} actions={actions} needsReload={needsReload} />, document.getElementById('app'));
+render(
+  <PopupApp store={store} actions={actions} needsReload={needsReload} offlineJobs={offlineJobs} />,
+  document.getElementById('app')
+);

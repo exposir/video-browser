@@ -53,6 +53,10 @@
         routeSessionAction('FAST_DOWNLOAD', sessionId, {
           customFilename: opts.customFilename,
         }),
+      onOfflineSave: (sessionId, opts = {}) =>
+        routeSessionAction('OFFLINE_SAVE', sessionId, {
+          customFilename: opts.customFilename,
+        }),
       onCancelDownload: (sessionId) => routeSessionAction('CANCEL_DOWNLOAD', sessionId),
       onQueueSave: (sessionId, opts = {}) =>
         routeSessionAction('QUEUE_SAVE', sessionId, {
@@ -130,6 +134,25 @@
           });
         }
       );
+    } else if (type === 'START_OFFLINE_TAB') {
+      chrome.runtime.sendMessage(
+        {
+          type: 'START_OFFLINE_TAB',
+          pageUrl: payload.pageUrl,
+          title: payload.title,
+          sessionId: payload.sessionId,
+        },
+        () => void chrome.runtime.lastError
+      );
+    } else if (type === 'OFFLINE_DOWNLOAD_URLS') {
+      chrome.runtime.sendMessage(
+        {
+          type: 'OFFLINE_DOWNLOAD_URLS',
+          title: payload.title,
+          items: payload.items,
+        },
+        () => void chrome.runtime.lastError
+      );
     } else if (type === 'DOWNLOAD_URL') {
       chrome.runtime.sendMessage(
         {
@@ -154,6 +177,17 @@
         sessionId: msg.sessionId,
         customFilename: msg.customFilename,
         partial: Boolean(msg.partial),
+      });
+      sendResponse({ ok: true });
+    } else if (msg.type === 'OFFLINE_SAVE') {
+      postToMain('OFFLINE_SAVE', {
+        sessionId: msg.sessionId,
+        customFilename: msg.customFilename,
+      });
+      sendResponse({ ok: true });
+    } else if (msg.type === 'START_OFFLINE_WORKER') {
+      postToMain('START_OFFLINE_WORKER', {
+        customFilename: msg.customFilename,
       });
       sendResponse({ ok: true });
     } else if (msg.type === 'FAST_DOWNLOAD') {

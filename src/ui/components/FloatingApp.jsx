@@ -65,6 +65,15 @@ export function FloatingApp({ store, actions, onDragEnd }) {
     store.showToast('已取消下载（已下数据继续加速播放）');
   };
 
+  const handleOfflineSaveWithToast = (sessionId, opts = {}) => {
+    actions.onOfflineSave(sessionId, opts);
+    store.showToast(
+      opts.canFast
+        ? '已提交后台离线下载，可随时关闭页面'
+        : '已开启后台静音离线保存，可关闭当前页'
+    );
+  };
+
   const handleQueueWithToast = (sessionId, opts = {}) => {
     actions.onQueueSave(sessionId, opts);
     store.showToast('已预约：缓存完将自动保存到本地');
@@ -195,6 +204,7 @@ export function FloatingApp({ store, actions, onDragEnd }) {
                 onSave={handleSaveWithToast}
                 onFastDownload={handleFastDownloadWithToast}
                 onCancelDownload={handleCancelDownloadWithToast}
+                onOfflineSave={handleOfflineSaveWithToast}
                 onQueueSave={handleQueueWithToast}
                 onCancelQueue={handleCancelQueueWithToast}
                 editable
@@ -271,10 +281,8 @@ export function FloatingApp({ store, actions, onDragEnd }) {
               handleSaveWithToast(primary.id, { customFilename });
             } else if (canFast) {
               handleFastDownloadWithToast(primary.id, { customFilename });
-            } else if (isQueued) {
-              handleCancelQueueWithToast(primary.id);
             } else {
-              handleQueueWithToast(primary.id, { customFilename });
+              handleOfflineSaveWithToast(primary.id, { customFilename, canFast: false });
             }
           }}
         >
@@ -296,9 +304,7 @@ export function FloatingApp({ store, actions, onDragEnd }) {
                     : '保存'
                   : canFast
                     ? '加速保存'
-                    : isQueued
-                      ? '已预约'
-                      : '缓存完保存'}
+                    : '离线保存'}
           </span>
         </button>
 

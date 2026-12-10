@@ -1,10 +1,12 @@
 import { h } from 'preact';
-import { PlayIcon, TrashIcon } from './Icons.jsx';
+import { formatBytes } from '../utils/format.js';
+import { PlayIcon, TrashIcon, CheckIcon, CloseIcon } from './Icons.jsx';
 import { VideoCard } from './VideoCard.jsx';
 
-export function PopupApp({ store, actions, needsReload }) {
+export function PopupApp({ store, actions, needsReload, offlineJobs }) {
   const settings = store.settings.value;
   const sessions = store.sessions.value;
+  const jobs = offlineJobs ? offlineJobs.value : [];
 
   return (
     <div class="vb-popup-root">
@@ -86,6 +88,63 @@ export function PopupApp({ store, actions, needsReload }) {
         </label>
       </section>
 
+      {jobs.length > 0 && (
+        <section class="vb-offline-section">
+          <div class="vb-offline-head">
+            <span>后台离线任务 ({jobs.length})</span>
+            {jobs.some((j) => j.status === 'done' || j.status === 'error') && (
+              <button
+                type="button"
+                class="vb-link-btn"
+                onClick={() => actions.onClearOfflineJobs()}
+              >
+                清除已完成
+              </button>
+            )}
+          </div>
+          {jobs.map((job) => {
+            const jPct = Math.min(100, Math.round((job.bufferedRatio || 0) * 100));
+            return (
+              <div key={job.jobId} class="vb-offline-item">
+                <div class="vb-offline-row">
+                  <span class="vb-offline-title" title={job.title}>
+                    {job.title}
+                  </span>
+                  {job.status === 'buffering' ? (
+                    <button
+                      type="button"
+                      class="vb-offline-cancel"
+                      title="取消后台离线任务并关闭后台标签页"
+                      onClick={() => actions.onCancelOfflineJob(job.tabId)}
+                    >
+                      <CloseIcon size={11} />
+                      <span>取消</span>
+                    </button>
+                  ) : job.status === 'done' ? (
+                    <span class="vb-tag is-ready">
+                      <CheckIcon size={10} /> 已保存
+                    </span>
+                  ) : (
+                    <span class="vb-tag is-warn">{job.error || '已中止'}</span>
+                  )}
+                </div>
+                {job.status === 'buffering' && (
+                  <>
+                    <div class="vb-bar-track">
+                      <div class="vb-bar-fill is-downloading" style={{ width: `${jPct}%` }} />
+                    </div>
+                    <div class="vb-offline-sub">
+                      后台静音缓存 {jPct}%
+                      {job.totalBytes > 0 ? ` · ${formatBytes(job.totalBytes)}` : ''} · 存完自动关闭
+                    </div>
+                  </>
+                )}
+              </div>
+            );
+          })}
+        </section>
+      )}
+
       <main class="vb-list">
         {needsReload && needsReload.value ? (
           <div class="vb-empty">
@@ -110,6 +169,7 @@ export function PopupApp({ store, actions, needsReload }) {
               onSave={(id, opts) => actions.onSave(id, opts)}
               onFastDownload={(id, opts) => actions.onFastDownload(id, opts)}
               onCancelDownload={(id) => actions.onCancelDownload(id)}
+              onOfflineSave={(id, opts) => actions.onOfflineSave(id, opts)}
               onQueueSave={(id, opts) => actions.onQueueSave(id, opts)}
               onCancelQueue={(id) => actions.onCancelQueue(id)}
               editable

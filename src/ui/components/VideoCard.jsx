@@ -10,6 +10,7 @@ export function VideoCard({
   onSave,
   onFastDownload,
   onCancelDownload,
+  onOfflineSave,
   onQueueSave,
   onCancelQueue,
   editable = true,
@@ -53,6 +54,13 @@ export function VideoCard({
     }
   };
 
+  const handleOfflineSave = (e) => {
+    if (e) e.stopPropagation();
+    if (onOfflineSave) {
+      onOfflineSave(session.id, { customFilename: getFilename(), canFast });
+    }
+  };
+
   const handleQueueToggle = (e) => {
     if (e) e.stopPropagation();
     if (isQueued) {
@@ -67,7 +75,7 @@ export function VideoCard({
     if (e.key === 'Enter' && !session.drmProtected) {
       if (isReady) handleReadySave();
       else if (canFast) handleFastDownload();
-      else handleQueueToggle();
+      else handleOfflineSave();
     } else if (e.key === 'Escape') {
       e.target.blur();
     }
@@ -78,7 +86,7 @@ export function VideoCard({
   const statusText = isDownloading
     ? `加速下载 ${dlPct}%${speedText}`
     : session.memoryCapped
-      ? '已达内存上限 · 可保存当前片段'
+      ? '已达内存上限 · 可保存片段'
       : session.type === 'direct'
         ? '直链就绪'
         : isReady
@@ -177,38 +185,57 @@ export function VideoCard({
                   <CloseIcon size={12} />
                   <span>取消下载</span>
                 </button>
+              ) : canFast ? (
+                <>
+                  <button
+                    type="button"
+                    class="vb-ghost-btn"
+                    data-action="offline-save"
+                    data-session-id={session.id}
+                    disabled={Boolean(session.saving)}
+                    title="交给 Chrome 后台离线下载，可立刻关闭当前页面"
+                    onClick={handleOfflineSave}
+                  >
+                    <span>离线保存</span>
+                  </button>
+                  <button
+                    type="button"
+                    class="vb-primary-btn"
+                    data-action="fast-download"
+                    data-session-id={session.id}
+                    disabled={Boolean(session.saving)}
+                    title="立刻全速拉取合并并保存，同时用本地内存加速当前播放"
+                    onClick={handleFastDownload}
+                  >
+                    <DownloadIcon size={13} />
+                    <span>加速保存</span>
+                  </button>
+                </>
               ) : (
                 <>
-                  {/* Mode 1: 缓存完保存 (passive, zero extra bandwidth) */}
                   <button
                     type="button"
                     class={`vb-ghost-btn ${isQueued ? 'is-queued-ghost' : ''}`}
                     data-action={isQueued ? 'cancel-queue' : 'queue-save'}
                     data-session-id={session.id}
                     disabled={Boolean(session.saving)}
-                    title="不抢占带宽，视频自然加载完后自动保存到本地"
+                    title="随当前页面观看进度缓存，加载完自动保存"
                     onClick={handleQueueToggle}
                   >
                     <ClockIcon size={12} />
                     <span>{isQueued ? '已预约' : '缓存完保存'}</span>
                   </button>
-
-                  {/* Mode 2: 立即加速保存 (active pull + RAM serve-back; explicitly disabled with reason if stream is SABR/opaque) */}
                   <button
                     type="button"
-                    class={`vb-primary-btn ${!canFast ? 'is-unsupported' : ''}`}
-                    data-action="fast-download"
+                    class="vb-primary-btn"
+                    data-action="offline-save"
                     data-session-id={session.id}
-                    disabled={!canFast || Boolean(session.saving)}
-                    title={
-                      canFast
-                        ? '由插件立刻全速拉取完整视频并保存，同时用本地缓存加速播放'
-                        : '当前视频使用服务端私有推送流，无法主动拉取未加载区间，请使用「缓存完保存」'
-                    }
-                    onClick={handleFastDownload}
+                    disabled={Boolean(session.saving)}
+                    title="在后台静音标签页托管缓存并保存，你可以直接关闭当前页面，存完自动关闭后台页"
+                    onClick={handleOfflineSave}
                   >
                     <DownloadIcon size={13} />
-                    <span>{canFast ? '加速保存' : '私有流'}</span>
+                    <span>离线保存</span>
                   </button>
                 </>
               )}

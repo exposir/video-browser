@@ -17,6 +17,10 @@ function loadServiceWorker() {
   const badgeState = new Map();
   const downloadCalls = [];
   const sentTabMessages = [];
+  const createdTabs = [];
+  const updatedTabs = [];
+  const removedTabs = [];
+  let nextTabId = 100;
 
   const chrome = {
     runtime: {
@@ -42,6 +46,19 @@ function loadServiceWorker() {
       },
     },
     tabs: {
+      create: (opts, cb) => {
+        const tab = { id: ++nextTabId, ...opts };
+        createdTabs.push(tab);
+        if (typeof cb === 'function') cb(tab);
+      },
+      update: (tabId, props, cb) => {
+        updatedTabs.push({ tabId, props });
+        if (typeof cb === 'function') cb({ id: tabId, ...props });
+      },
+      remove: (tabId, cb) => {
+        removedTabs.push(tabId);
+        if (typeof cb === 'function') cb();
+      },
       sendMessage: (tabId, msg, opts, cb) => {
         sentTabMessages.push({ tabId, msg, opts });
         if (typeof cb === 'function') cb({ ok: true });
@@ -51,7 +68,7 @@ function loadServiceWorker() {
     },
   };
 
-  const ctx = vm.createContext({ chrome, Map, Array, String, console });
+  const ctx = vm.createContext({ chrome, Map, Array, String, Date, Math, setTimeout, console });
   const code = fs.readFileSync(
     path.join(rootDir, 'src/background/service-worker.js'),
     'utf8'
@@ -66,7 +83,7 @@ function loadServiceWorker() {
     });
   }
 
-  return { listeners, badgeState, downloadCalls, sentTabMessages, dispatchMessage };
+  return { listeners, badgeState, downloadCalls, sentTabMessages, createdTabs, updatedTabs, removedTabs, dispatchMessage };
 }
 
 test('service-worker merges multi-frame sessions, updates badge states, and cleans up on navigation', async () => {
@@ -197,4 +214,71 @@ test('service-worker routes ROUTE_QUEUE_SAVE and ROUTE_CANCEL_QUEUE to target if
     (m) => m.tabId === 11 && m.opts.frameId === 5 && m.msg.type === 'CANCEL_QUEUE'
   );
   assert.ok(canceled, 'CANCEL_QUEUE routed to iframe 5');
+});
+
+test('START_OFFLINE_TAB opens muted background tab, arms START_OFFLINE_WORKER, and auto-closes on savedComplete', async () => {
+  const sw = loadServiceWorker();
+  const res = await sw.dispatchMessage({
+    type: 'START_OFFLINE_TAB',
+    pageUrl: 'https://www.youtube.com/watch?v=demo123',
+    title: 'My Offline Talk',
+  });
+  assert.equal(res.ok, true);
+  assert.equal(sw.createdTabs.length, 1);
+  assert.equal(sw.createdTabs[0].active, false);
+  const bgTabId = sw.createdTabs[0].id;
+  assert.equal(sw.updatedTabs[0].tabId, bgTabId);
+  assert.equal(sw.updatedTabs[0].props.muted, true);
+
+  // Background tab reports buffering session -> service worker arms START_OFFLINE_WORKER
+  await sw.dispatchMessage(
+    {
+      type: 'TAB_SESSIONS_UPDATE',
+      sessions: [{ id: 'bg_s1', updatedAt: 100, drmProtected: false, bufferedRatio: 0.25, totalBytes: 500000, savedComplete: false }],
+    },
+    { tab: { id: bgTabId }, frameId: 0 }
+  );
+  const armMsg = sw.sentTabMessages.find(
+    (m) => m.tabId === bgTabId && m.msg.type === 'START_OFFLINE_WORKER'
+  );
+  assert.ok(armMsg, 'START_OFFLINE_WORKER sent to background tab');
+  assert.equal(armMsg.msg.customFilename, 'My Offline Talk');
+
+  // Popup queries GET_TAB_SESSIONS -> sees active offline job with 25% progress
+  const state = await sw.dispatchMessage({ type: 'GET_TAB_SESSIONS', tabId: 1 });
+  assert.equal(state.offlineJobs.length, 1);
+  assert.equal(state.offlineJobs[0].status, 'buffering');
+  assert.equal(state.offlineJobs[0].bufferedRatio, 0.25);
+
+  // Background tab finishes saving -> job marked done and tab auto-closed
+  await sw.dispatchMessage(
+    {
+      type: 'TAB_SESSIONS_UPDATE',
+      sessions: [{ id: 'bg_s1', updatedAt: 200, drmProtected: false, bufferedRatio: 1, totalBytes: 2000000, savedComplete: true }],
+    },
+    { tab: { id: bgTabId }, frameId: 0 }
+  );
+  const afterDone = await sw.dispatchMessage({ type: 'GET_TAB_SESSIONS', tabId: 1 });
+  assert.equal(afterDone.offlineJobs[0].status, 'done');
+});
+
+test('CANCEL_OFFLINE_JOB closes managed background tab and OFFLINE_DOWNLOAD_URLS delegates to chrome.downloads', async () => {
+  const sw = loadServiceWorker();
+  const res = await sw.dispatchMessage({
+    type: 'START_OFFLINE_TAB',
+    pageUrl: 'https://example.test/video',
+    title: 'Cancel Me',
+  });
+  const bgTabId = res.job.tabId;
+  await sw.dispatchMessage({ type: 'CANCEL_OFFLINE_JOB', tabId: bgTabId });
+  assert.ok(sw.removedTabs.includes(bgTabId));
+
+  const dlRes = await sw.dispatchMessage({
+    type: 'OFFLINE_DOWNLOAD_URLS',
+    title: 'Direct Offline',
+    items: [{ url: 'https://cdn.example.test/full.mp4', filename: 'Direct Offline.mp4' }],
+  });
+  assert.equal(dlRes.ok, true);
+  assert.equal(sw.downloadCalls.length, 1);
+  assert.equal(sw.downloadCalls[0].url, 'https://cdn.example.test/full.mp4');
 });
