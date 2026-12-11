@@ -165,7 +165,7 @@ export function PopupApp({ store, actions, needsReload, offlineJobs }) {
           </div>
         ) : sessions.length === 0 ? (
           <div class="vb-empty">
-            当前页面暂未检测到正在播放的视频流。开始播放后将自动单源缓冲并在右下角弹出悬浮面板。
+            当前页面暂未检测到正在播放的视频流。开始播放后将自动单源缓冲，点击工具栏图标即可查看或保存。
           </div>
         ) : (
           sessions.map((s) => (

@@ -13,7 +13,7 @@
   const DEFAULT_SETTINGS = {
     autoSave: false,
     autoMuxFmp4: true,
-    showFloatingPanel: true,
+    showFloatingPanel: false,
     minSizeBytes: 32 * 1024,
     maxMemoryMB: 0,
     panelPosition: null,

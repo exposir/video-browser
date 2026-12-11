@@ -53,22 +53,50 @@ try {
   const script = `
     const task = await taskSpace("video-browser-e2e-" + Date.now());
     const page = task.page("p1");
+    let extId = null;
     try {
       await page.goto("chrome://extensions/");
       await page.waitForTimeout(400);
-      await page.evaluate(async () => {
+      extId = await page.evaluate(async () => {
         const list = await chrome.developerPrivate.getExtensionsInfo({});
         const vb = list.find((e) => e.name === "Video Browser");
         if (vb) {
           await chrome.developerPrivate.reload(vb.id, { failQuietly: false });
+          return vb.id;
         }
+        return null;
       });
       await page.waitForTimeout(500);
 
-      // 1. Top-frame MSE dual-track fMP4 test: must NOT blindly auto-download
+      // 0. Ensure clean default storage & verify floating panel is OFF by default
+      await page.goto("chrome-extension://" + extId + "/src/popup/popup.html");
+      await page.waitForSelector("select.vb-select", { timeout: 5000 });
+      await page.evaluate(() => new Promise((r) => chrome.storage.local.remove(["showFloatingPanel"], r)));
+      await page.reload();
+      await page.waitForSelector("select.vb-select", { timeout: 5000 });
+      await page.waitForTimeout(200);
+      const defaultFloatingChecked = await page.evaluate(
+        () => document.querySelector("input.vb-switch-input").checked
+      );
+
+      // 1. Top-frame MSE dual-track fMP4 test: must NOT show floating pill by default, and must NOT auto-download
       await page.goto("${srv.baseUrl}/mse.html");
       await page.waitForFunction(() => window.__VB_E2E_ENDED__ === true, undefined, { timeout: 12000 });
       await page.waitForTimeout(800);
+
+      const defaultHiddenPill = await page.evaluate(() => {
+        const host = document.getElementById("video-browser-floating-root");
+        const shadow = host && host.shadowRoot;
+        const pill = shadow && shadow.querySelector('[data-action="toggle-panel"]');
+        return pill ? pill.textContent.trim() : null;
+      });
+
+      // Enable floating panel via extension storage to verify full interactive panel flow
+      const pPopup = await task.newPage();
+      await pPopup.goto("chrome-extension://" + extId + "/src/popup/popup.html");
+      await pPopup.waitForSelector("select.vb-select", { timeout: 5000 });
+      await pPopup.evaluate(() => new Promise((r) => chrome.storage.local.set({ showFloatingPanel: true }, r)));
+      await page.waitForTimeout(400);
 
       const mseBeforeClick = await page.evaluate(() => {
         const host = document.getElementById("video-browser-floating-root");
@@ -131,7 +159,10 @@ try {
       });
       await page.waitForTimeout(1000);
 
-      console.log("EGO_JSON:" + JSON.stringify({ mseBeforeClick, msePanelInfo, iframeSaved, directClicked }));
+      // Restore clean default (showFloatingPanel removed -> defaults to false)
+      await pPopup.evaluate(() => new Promise((r) => chrome.storage.local.remove(["showFloatingPanel"], r)));
+
+      console.log("EGO_JSON:" + JSON.stringify({ defaultFloatingChecked, defaultHiddenPill, mseBeforeClick, msePanelInfo, iframeSaved, directClicked }));
     } finally {
       await task.finish({ keep: [] });
     }
@@ -146,6 +177,8 @@ try {
   console.log('EGO_UI_STATE:', JSON.stringify(parsed));
   console.log('SERVER_REQUEST_COUNTS:', JSON.stringify(srv.counts));
 
+  assert.equal(parsed.defaultFloatingChecked, false, 'showFloatingPanel must default to false');
+  assert.equal(parsed.defaultHiddenPill, null, 'floating pill must NOT render when showFloatingPanel is default false');
   assert.equal(parsed.mseBeforeClick.hooked, true);
   assert.equal(parsed.mseBeforeClick.hasPanelHost, true);
   assert.ok(parsed.mseBeforeClick.pillText.includes('视频已就绪'));

@@ -14,7 +14,7 @@ test('Signals store computes visibility, excludes DRM-only streams, and auto-hid
   assert.equal(store.capturableSessions.value.length, 0);
   assert.equal(store.shouldShowFloating.value, false);
 
-  // Capturable video arrives -> visible
+  // Capturable video arrives -> stays hidden by default (non-intrusive)
   const s1 = {
     id: 's1',
     type: 'mse',
@@ -28,6 +28,10 @@ test('Signals store computes visibility, excludes DRM-only streams, and auto-hid
   store.setSessions([s1]);
   assert.equal(store.capturableSessions.value.length, 1);
   assert.equal(store.primarySession.value.id, 's1');
+  assert.equal(store.shouldShowFloating.value, false);
+
+  // User enables showFloatingPanel -> visible
+  store.setSettings({ showFloatingPanel: true });
   assert.equal(store.shouldShowFloating.value, true);
 
   // Fullscreen -> auto-hides, exit fullscreen -> restores
@@ -42,7 +46,7 @@ test('Signals store computes visibility, excludes DRM-only streams, and auto-hid
 });
 
 test('Signals store manages draft filenames, expand/collapse, dismiss/reappear, and toast', () => {
-  const store = createVideoBrowserStore();
+  const store = createVideoBrowserStore({ showFloatingPanel: true });
   const s1 = { id: 's1', title: 'Original Title', drmProtected: false, totalBytes: 50000 };
   store.setSessions([s1]);
 

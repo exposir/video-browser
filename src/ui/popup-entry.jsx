@@ -12,7 +12,7 @@ import { PopupApp } from './components/PopupApp.jsx';
 const DEFAULT_SETTINGS = {
   autoSave: false,
   autoMuxFmp4: true,
-  showFloatingPanel: true,
+  showFloatingPanel: false,
   maxMemoryMB: 0,
 };
 

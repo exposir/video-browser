@@ -11,7 +11,7 @@ export function createVideoBrowserStore(initialSettings = {}) {
   const settings = signal({
     autoSave: false,
     autoMuxFmp4: true,
-    showFloatingPanel: true,
+    showFloatingPanel: false,
     maxMemoryMB: 0,
     panelPosition: null,
     ...initialSettings,
