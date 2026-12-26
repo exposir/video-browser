@@ -1,5 +1,7 @@
 # Video Browser (v1.0.0)
 
+[![License: MITNC-1.1](https://img.shields.io/badge/License-MITNC--1.1-red.svg)](https://github.com/the-shop/mitnc/blob/v1.1/LICENSE)
+
 生产级 Chrome / Ego Browser 扩展（Manifest V3）：在观看视频时从浏览器播放管线单源静默捕获非 DRM 视频流（**零重复网络请求**），并通过页面右下角毛玻璃悬浮交互面板由用户按需重命名并保存到本地。
 
 ## 核心特性
